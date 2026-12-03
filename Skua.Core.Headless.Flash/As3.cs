@@ -126,12 +126,12 @@ internal static class As3
         return ToNode(args[index]) as JsonObject;
     }
 
-    /// <summary><c>JSON.stringify(value)</c>; null (undefined) for a missing value.</summary>
+    /// <summary><c>JSON.stringify(value)</c> as AS3 writes it (<see cref="JsonUtil.ToJson"/>); null (undefined) for a missing value.</summary>
     public static string? Stringify(JsonNode? node, bool exists = true)
     {
         if (!exists)
             return null;
-        return node is null ? "null" : node.ToJsonString();
+        return JsonUtil.ToJson(node);
     }
 
     /// <summary>A number result as FromFlashXml parses <c>&lt;number&gt;</c>: an int when it is one, else a float.</summary>
@@ -190,4 +190,10 @@ internal static class As3
     }
 
     public static bool IsEnumerable(object? o) => o is IEnumerable and not string;
+}
+
+internal static class As3JsonExtensions
+{
+    /// <summary>The text skua.swf returns for a value: AS3's <c>JSON.stringify</c> (<see cref="JsonUtil.ToJson"/>).</summary>
+    public static string ToAs3Json(this JsonNode? node) => JsonUtil.ToJson(node);
 }

@@ -79,7 +79,7 @@ public sealed partial class HeadlessFlashUtil
             JsonArray result = new();
             foreach (JsonNode? x in array)
                 result.Add(Walk(Lookup.Of(x), selector, 0).Node?.DeepClone());
-            return result.ToJsonString();
+            return result.ToAs3Json();
         });
         Add("sendClientPacket", a => SendClientPacket(As3.Str(a, 0), As3.Str(a, 1, "str")));
         Add("catchPackets", _ =>
@@ -181,9 +181,9 @@ public sealed partial class HeadlessFlashUtil
         });
 
         // ---- Monster.as
-        Add("availableMonsters", _ => Game.Client.MonstersJson(currentCellOnly: true).ToJsonString());
-        Add("getMonsters", _ => Game.Client.MonstersJson(currentCellOnly: false).ToJsonString());
-        Add("getTargetMonster", _ => Game.Client.TargetMonsterJson().ToJsonString());
+        Add("availableMonsters", _ => Game.Client.MonstersJson(currentCellOnly: true).ToAs3Json());
+        Add("getMonsters", _ => Game.Client.MonstersJson(currentCellOnly: false).ToAs3Json());
+        Add("getTargetMonster", _ => Game.Client.TargetMonsterJson().ToAs3Json());
         Add("attackMonsterName", a => Bool(Game.Client.AttackMonster(As3.Str(a, 0))));
         Add("attackMonsterID", a => Bool(Game.Client.AttackMonster(As3.Int(a, 0))));
         Add("selectMonsterName", a => Bool(Game.Client.SelectMonster(As3.Str(a, 0))));
@@ -219,11 +219,11 @@ public sealed partial class HeadlessFlashUtil
         });
         Add("getShopItem", a => As3.Stringify(Game.Client.ShopItem(As3.Str(a, 0)), true));
         Add("getShopItemByID", a => As3.Stringify(Game.Client.ShopItem(As3.Int(a, 0), As3.Int(a, 1, -1)), true));
-        Add("getUnmetPurchaseRequirements", a => new JsonArray(Game.Client.UnmetPurchaseRequirements(As3.Int(a, 0), As3.Int(a, 1, -1), As3.Int(a, 2, -1)).Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()).ToJsonString());
+        Add("getUnmetPurchaseRequirements", a => new JsonArray(Game.Client.UnmetPurchaseRequirements(As3.Int(a, 0), As3.Int(a, 1, -1), As3.Int(a, 2, -1)).Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()).ToAs3Json());
 
         // ---- Auras.as
-        Add("getSubjectAuras", a => SubjectAuras(As3.Str(a, 0)).ToJsonString());
-        Add("GetAuraSnapshots", a => Game.Client.HudAuras.Snapshots(As3.Str(a, 0) == "Self" ? $"p:{Game.World.MyUserId}" : Game.Client.Target?.Subject, Game.Time.GetUtcNow().ToUnixTimeMilliseconds()).ToJsonString());
+        Add("getSubjectAuras", a => SubjectAuras(As3.Str(a, 0)).ToAs3Json());
+        Add("GetAuraSnapshots", a => Game.Client.HudAuras.Snapshots(As3.Str(a, 0) == "Self" ? $"p:{Game.World.MyUserId}" : Game.Client.Target?.Subject, Game.Time.GetUtcNow().ToUnixTimeMilliseconds()).ToAs3Json());
         Add("HasAnyActiveAura", a =>
         {
             HashSet<string> names = As3.Str(a, 1).Split(',').Select(x => x.Trim().ToLowerInvariant()).ToHashSet();
@@ -232,7 +232,7 @@ public sealed partial class HeadlessFlashUtil
         Add("GetPlayerAura", a =>
         {
             Lookup leaf = Resolve($"world.uoTree.{As3.Str(a, 0).ToLowerInvariant()}", recordGaps: false);
-            return leaf.Node is JsonObject o ? AuraRules.RebuildAuraArray(o["auras"] as JsonArray, NowMs).ToJsonString() : "[]";
+            return leaf.Node is JsonObject o ? AuraRules.RebuildAuraArray(o["auras"] as JsonArray, NowMs).ToAs3Json() : "[]";
         });
         Add("GetMonsterAuraByName", a =>
         {
@@ -257,17 +257,17 @@ public sealed partial class HeadlessFlashUtil
         {
             Lookup leaf = Resolve($"world.uoTree.{As3.Str(a, 0).ToLowerInvariant()}", recordGaps: false);
             if (leaf.Node is not JsonObject o)
-                return new JsonObject().ToJsonString();
+                return new JsonObject().ToAs3Json();
             o["auras"] = AuraRules.RebuildAuraArray(o["auras"] as JsonArray, NowMs);
-            return o.ToJsonString();
+            return o.ToAs3Json();
         });
         Add("rebuildmonTree", a =>
         {
             Lookup leaf = Resolve($"world.monTree.{As3.Int(a, 0)}", recordGaps: false);
             if (leaf.Node is not JsonObject o)
-                return new JsonObject().ToJsonString();
+                return new JsonObject().ToAs3Json();
             o["auras"] = AuraRules.RebuildAuraArray(o["auras"] as JsonArray, NowMs);
-            return o.ToJsonString();
+            return o.ToAs3Json();
         });
 
         // ---- RemoteRegistry.as
@@ -357,7 +357,7 @@ public sealed partial class HeadlessFlashUtil
     private string MonsterAuras(int monMapId)
     {
         JsonObject? leaf = Game.World.GetMonster(monMapId)?.Live;
-        return leaf is null ? "Error: Couldn't get Monster Object Tree" : AuraRules.RebuildAuraArray(leaf["auras"] as JsonArray, NowMs).ToJsonString();
+        return leaf is null ? "Error: Couldn't get Monster Object Tree" : AuraRules.RebuildAuraArray(leaf["auras"] as JsonArray, NowMs).ToAs3Json();
     }
 
     // Main.sendClientPacket: hands a packet to the game's own handler as if the server had sent it.
