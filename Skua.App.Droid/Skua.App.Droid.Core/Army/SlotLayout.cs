@@ -13,9 +13,11 @@ namespace Skua.App.Droid.Core.Army;
 ///   .config/VibeSkua/Scripts/              THE script folder: imported and synced scripts (written by the main process only)
 ///   droid/accounts.json                    army accounts and slot assignment (no secrets; slots read it)
 ///   slots/acctN/                           HOME of slot N (N = 2..6)
-///     .config/VibeSkua/                    Skua dir of slot N: Skua.settings.json, options/, QuestData.json, skills
+///     .config/VibeSkua/                    Skua dir of slot N: Skua.settings.json, QuestData.json, skills
+///       options -> files/.config/VibeSkua/options   THE army sync folder (link): Skua's options folder of every process
 ///       Scripts/                           own folder; every entry of the shared script folder is a symlink to it,
 ///         Cached-Scripts/                  except Skua's compiled-script cache and LoadoutEnhancerTemp.cs (own)
+///     .config/Skua -> files/.config/Skua   %AppData%\Skua (link): CoreUltra's army .sync files
 ///     droid/                               settings, resume, queue of slot N (no secrets)
 ///     diagnostics/                         crash report and events of slot N
 /// no_backup/secrets/                       ONE Keystore-encrypted store for all processes: aqw-account (single mode),
@@ -25,10 +27,13 @@ namespace Skua.App.Droid.Core.Army;
 /// Shared read-only: the scripts (symlinks, so a sync by the main process is seen by every slot at its next start of a
 /// script; slots never sync or import), the vault (each slot decrypts only its own entry by behaviour; this is not a
 /// security boundary: every process runs as the same Linux user and can open the whole store), the
-/// script reference images (APK assets). Copied into a slot when it starts, then its own: the skill rotations
+/// script reference images (APK assets). Shared read-write, as for every client of a desktop PC: the folders community
+/// army scripts coordinate through (<see cref="ArmySyncFolders"/>): Skua's options folder (army logs, Butler files, sync
+/// files; per-account files there are separate by name: <c>CBO_Storage(&lt;account&gt;).txt</c>, per-account profiles)
+/// and <c>%AppData%\Skua</c>. Copied into a slot when it starts, then its own: the skill rotations
 /// (<c>AdvancedSkills.json</c>, <c>UserAdvancedSkills*.json</c>: Skua rewrites them, so sharing would mean concurrent
-/// writers) and <c>QuestData.json</c>. Option profiles a command names (<c>options/&lt;storage&gt;.cfg</c>) are copied from
-/// the main options folder when the script starts.
+/// writers) and <c>QuestData.json</c>. Option profiles (<c>options/&lt;storage&gt;.cfg</c>) are in the shared options
+/// folder, so a slot reads what the main app saved (copied only when the folder could not be shared).
 /// </remarks>
 public sealed record SlotLayout(int Slot, AppPaths Main)
 {
@@ -110,8 +115,39 @@ public sealed record SlotLayout(int Slot, AppPaths Main)
         if (Slot == SlotIds.MainSlot)
             return problems;
         Directory.CreateDirectory(p.CompiledScriptCacheDir);
-        Directory.CreateDirectory(p.SkuaOptionsDir);
         Directory.CreateDirectory(SharedScriptsDir);
+
+        // The army sync folders: links to the main process's folders (a folder of a slot from before is merged in).
+        foreach ((string link, string target) in ArmySyncFolders.Of(Main, p))
+        {
+            try
+            {
+                ArmySyncFolders.Share(link, target, problems);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                problems.Add($"{Path.GetFileName(link)} not shared: {e.Message}");
+                try
+                {
+                    Directory.CreateDirectory(link); // the slot still runs, on its own folder
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+        // %AppData%\Skua holds only sync files here: Skua must never migrate it into a Skua dir.
+        foreach (string skuaDir in new[] { p.SkuaDir, Main.SkuaDir })
+        {
+            try
+            {
+                ArmySyncFolders.MarkMigrated(skuaDir);
+            }
+            catch (IOException e)
+            {
+                problems.Add($"{ArmySyncFolders.MigrationMarker}: {e.Message}");
+            }
+        }
 
         HashSet<string> wanted = new(StringComparer.Ordinal);
         foreach ((string link, string target) in ScriptLinks(Directory.EnumerateFileSystemEntries(SharedScriptsDir).Select(Path.GetFileName)!))
@@ -172,17 +208,22 @@ public sealed record SlotLayout(int Slot, AppPaths Main)
         return problems;
     }
 
-    /// <summary>Copies the main options folder's <c>&lt;storage&gt;.cfg</c> into this slot's (option profiles of army commands).</summary>
+    /// <summary>Whether this slot's options folder is the main one (<see cref="ArmySyncFolders"/>); always for slot 1.</summary>
+    public bool SharesOptions => Slot == SlotIds.MainSlot || ArmySyncFolders.IsShared(Paths.SkuaOptionsDir, Main.SkuaOptionsDir);
+
+    /// <summary>
+    /// Makes the main options folder's <c>&lt;storage&gt;.cfg</c> the one this slot reads (option profiles of army
+    /// commands): nothing to do when the options folder is shared (a copy onto itself would empty the file), else copied.
+    /// </summary>
     public bool CopyOptionProfile(string storage)
     {
         ArmyNames.RequireOptionStorage(storage);
-        if (Slot == SlotIds.MainSlot)
-            return true;
         string from = Path.Combine(Main.SkuaOptionsDir, storage + ".cfg");
+        if (SharesOptions)
+            return Slot == SlotIds.MainSlot || File.Exists(from);
         if (!File.Exists(from))
             return false;
-        Directory.CreateDirectory(Paths.SkuaOptionsDir);
-        File.Copy(from, Path.Combine(Paths.SkuaOptionsDir, storage + ".cfg"), overwrite: true);
+        AtomicFile.Copy(from, Path.Combine(Paths.SkuaOptionsDir, storage + ".cfg"));
         return true;
     }
 
@@ -203,7 +244,8 @@ public sealed record SlotLayout(int Slot, AppPaths Main)
 
     /// <summary>
     /// Paths two different slots would both write (the check of the layout): a writable root of one inside or equal to
-    /// one of another. Empty when the layout is collision free.
+    /// one of another. Empty when the layout is collision free. The army sync folders are shared on purpose (links from
+    /// a slot's folder into the main Skua dir, not roots of their own) and are not reported.
     /// </summary>
     public static IReadOnlyList<string> Collisions(AppPaths main, IEnumerable<int> slots)
     {

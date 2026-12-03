@@ -786,14 +786,61 @@ uses it, so the user sees one persistent notification. The coordinator writes th
 online · 1 script(s) · 1.3 GB"). While light sessions are online the main service stays up even when slot 1 is offline.
 
 **Data per slot** (`Core/Army/SlotLayout.cs`): slot N's process pins HOME to `files/slots/acctN`, so its Skua dir
-(settings, `options/` with CoreBots' `CBO_Storage`, quest data, skill files) and the app's own files (`droid/`:
-settings, resume, queue, `slot.json`) and its `diagnostics/` are its own; TMPDIR is `app_slotcache/acctN`. Its
-`Scripts/` folder links every entry of the shared script folder (symlinks) except the per-slot `Cached-Scripts/` and
-`LoadoutEnhancerTemp.cs`, so a community sync by the main app is seen by every slot at its next start; slots never sync
-or import. Skill files and `QuestData.json` are copied in at slot start (Skua rewrites them: no shared writers); option
-profiles an army command names are copied from the main options folder when the script starts. One Keystore store
-for all: `aqw-account` (single mode, unchanged) and `aqw-acct-<id>` per army account. `SlotLayout.Collisions` checks
-that no two slots share a writable folder.
+(settings, quest data, skill files, compiled scripts) and the app's own files (`droid/`: settings, resume, queue,
+`slot.json`) and its `diagnostics/` are its own; TMPDIR is `app_slotcache/acctN`. Its `Scripts/` folder links every
+entry of the shared script folder (symlinks) except the per-slot `Cached-Scripts/` and `LoadoutEnhancerTemp.cs`, so a
+community sync by the main app is seen by every slot at its next start; slots never sync or import. Skill files and
+`QuestData.json` are copied in at slot start (Skua rewrites them: no shared writers). Skua's `options/` folder and
+`%AppData%\Skua` are shared with the main process (army sync folders, below). One Keystore store for all:
+`aqw-account` (single mode, unchanged) and `aqw-acct-<id>` per army account. `SlotLayout.Collisions` checks that no
+two slots share a writable folder (the army sync folders are shared on purpose: links into the main Skua dir).
+
+**Army sync folders** (`Core/Army/ArmySyncFolders.cs`). Community army scripts coordinate their clients through files,
+which on the desktop every client of the PC sees, since they all run as one Windows user with one `%AppData%` (the
+Manager starts each client with only `-u/-p/-s`): the whole `%AppData%\VibeSkua\options` folder is common to all
+clients there. What auqw/Scripts uses:
+
+| File | Who | Written / read |
+|---|---|---|
+| `options/<name>.log` | CoreArmyLite `ArmyLogging` (`setLogName`, `sendDone`, `isDone`, `waitForSignal`, `StartFarm*`) | `File.AppendText` + `WriteLine("<player>:done:<msg>")`; polled with `File.OpenText`/`ReadLine` (`StartFarm*` about once a second; `waitForSignal` up to 10 tries 700 ms apart (`Core.Sleep`), then 500 ms); `FileMode.Create` to clear. No script calls `setLogName` today, so these calls are only live in private scripts. |
+| `options/Butler/<player>.txt` | CoreBots (`Join` on a locked map while `ButlerOnMe()`), CoreArmyLite `Butler()` | `File.WriteAllText(map)`; read with `File.ReadLines().FirstOrDefault()`; deleted at CoreBots start |
+| `options/Butler/<follower>~!<master>.txt` | CoreArmyLite `Butler()` (marker), CoreBots `ButlerOnMe()` | `File.Create`; listed with `Directory.GetFiles` on each join; deleted at stop |
+| `options/PvPArmy-<p1>-<p2>.sync` | Prototypes/DoomArenaPVP | `File.WriteAllText(state)`, polled with `File.ReadAllText` (retry on exceptions) |
+| `%AppData%\Skua\<x>.sync` | CoreUltra / Ultrasv3 `WaitForArmy` (Army/Farm, ArmySpiritOrbs, ultras), `fbs_mute.sync` | read-modify-write with `File.WriteAllLines` (not atomic), polled every 500 ms, entries `<user>\|<class>:<0/1>:<unix time>`, stale after 10 min, self-healing (each member re-writes its line every tick) |
+| `%AppData%\Skua\Options\<x>.sync` | CoreUltra / Ultrasv3 `ResolveSyncPath` (`CheckArmyProgress`, `EquipClassSync`, `UltraItemCheck`, `ArmyBool`, ...) | `UpdateEntry`: a `Global\SkuaSync_<md5>` named mutex, then temp file + `File.Replace` (atomic); read with `FileShare.ReadWrite` and 50 ms retries |
+
+The army log and the PvP file are named at run time directly in the options folder, so sharing named sub-folders
+cannot make them visible: every full slot's `options` is a **symbolic link to the main process's options folder**, and
+its `.config/Skua` a link to the main process's `files/.config/Skua` (on Android nothing else of the app lives there).
+Per-account files in the shared options folder stay separate by name, as on the desktop: `CBO_Storage(<account>).txt`,
+the Army page's per-account profiles `Army_<script>_<account id>.cfg`, the queue's `Queue_<script>_<guid>.cfg`.
+A script's default option profile `<storage>.cfg` is now one file for all members, as on the desktop (a CoreArmyLite
+roster `player1..N` set on the Scripts page reaches every slot); turn on per-account profiles for different options
+per member. A slot from before this layout is merged at its next start (newer copy of each file wins, temp-and-rename)
+and its old folder kept as `options.before-sharing`; Skua's migration marker is written so Skua never copies
+`%AppData%\Skua` (sync files) into a Skua dir. If a link cannot be made the slot runs on its own folder (logged) and
+option profiles are copied in as before. Directory symlinks in app-private storage are the mechanism the shared script
+folder already uses on the phone.
+
+*Atomicity.* Our writers into the shared folder replace whole files (temporary name unique per process, then rename):
+CoreBots settings (`CoreBotsOptions`), merged files, and Skua's option profiles (`OptionContainer.Save`, Skua.Core:
+temp-and-rename, falling back to the previous in-place write where the rename is refused, so the desktop behaves as
+before when another client holds the file). `ArmySyncTests` reads both from a third slot while two writers replace
+them: never a half file (with the in-place write the reader sees empty profiles). Scripts' own writes are the
+scripts': `File.WriteAllText` truncates then writes, so a poller can read an empty file (every reader above treats it
+as "not yet" and polls again); CoreUltra's `UpdateEntry` is atomic. **Appends are not safe across processes on .NET
+for Unix**: `FileMode.Append` seeks to the end at open and writes at that offset (no `O_APPEND`, and `FileShare.Read`
+locks nothing between writers), so two clients appending at the same moment can overwrite each other's line. Measured
+on Linux (CoreCLR, same CoreLib as Android): 6 processes x 2000 `File.AppendText` lines gave 8687 lines, 7681 intact,
+of 12000. On Windows the second appender gets a sharing violation and CoreArmyLite retries. This only concerns
+`ArmyLogging` (`sendDone` writes once, so a lost line leaves the party waiting); no current community script enables
+it. Making script appends safe needs a compile-time shim for scripts' `File` calls (comparison report idea #3). The
+named mutex is not relied on (Mono's named mutexes may be per process); CoreUltra's temp-and-replace keeps its files
+whole either way.
+
+**Light accounts** take no part: they run `Skua.Core.Headless` sessions without a script host, so no CoreBots or army
+script runs for them and they never write these files. An army script waits for every name in its roster: list only
+full members (slot 1 = the main engine, slots 2..6) in `player1..N`, or the script waits for a light member forever.
 
 **Accounts** (`files/droid/accounts.json`, no secrets): id, account name, display name, server, tags, light/full and
 full slot, plus the Butler roster and recent jumps. Each account's password is saved with it in its own vault entry,

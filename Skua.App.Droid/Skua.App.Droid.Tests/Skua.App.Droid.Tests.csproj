@@ -28,6 +28,8 @@
     <ProjectReference Include="..\Skua.App.Droid.Scripting\Skua.App.Droid.Scripting.csproj" />
     <!-- The compiler process off Android (run as a separate process by the compiler tests). -->
     <ProjectReference Include="..\Skua.App.Droid.CompilerHost\Skua.App.Droid.CompilerHost.csproj" />
+    <!-- One client of a community army script as a real child process with its own HOME (the army sync tests). -->
+    <ProjectReference Include="..\Skua.App.Droid.ArmySyncProbe\Skua.App.Droid.ArmySyncProbe.csproj" />
     <ProjectReference Include="..\Skua.App.Droid.UI\Skua.App.Droid.UI.csproj" />
   </ItemGroup>
 

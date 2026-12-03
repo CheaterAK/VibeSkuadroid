@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test helper, not part of the APK: one "client" of a community army script, run as a real child process by the
+    army sync tests. It resolves its folders exactly as a script in a full slot does (Skua.Core.Models'
+    ClientFileSources from HOME/.config, captured once per process) and does the file operations the community
+    scripts do (CoreArmyLite's army log, CoreBots' Butler files, CoreUltra's sync files).
+      dotnet Skua.App.Droid.ArmySyncProbe.dll <mode> ...   (see Program.cs)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Skua.App.Droid.ArmySyncProbe</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Skua.Core.Models\Skua.Core.Models.csproj" />
+  </ItemGroup>
+
+</Project>

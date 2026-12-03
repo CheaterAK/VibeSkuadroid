@@ -68,6 +68,13 @@ public sealed record AppPaths(string FilesDir, string NoBackupDir, string CacheD
     /// <summary>Skua's options folder (script options <c>.cfg</c>, CoreBots' <c>CBO_Storage(..).txt</c>).</summary>
     public string SkuaOptionsDir => Path.Combine(SkuaDir, "options");
 
+    /// <summary>
+    /// Skua.Core's <c>ClientFileSources.LegacySkuaDIR</c> (<c>%AppData%\Skua</c>). Nothing of the app lives there on
+    /// Android: community army scripts (CoreUltra, Ultrasv3) keep their <c>.sync</c> files in it and in its
+    /// <c>Options</c> folder.
+    /// </summary>
+    public string LegacySkuaDir => Path.Combine(ApplicationDataDir, "Skua");
+
     public string SecretsDir => Path.Combine(NoBackupDir, "secrets");
 
     /// <summary>Crash report, events log and startup marker (<see cref="Diagnostics.DiagnosticsStore"/>; the Android head writes them).</summary>

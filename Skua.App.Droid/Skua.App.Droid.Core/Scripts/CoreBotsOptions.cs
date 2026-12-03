@@ -1,4 +1,5 @@
 using Skua.App.Droid.Core.Engine;
+using Skua.App.Droid.Core.Platform;
 using System.Text.RegularExpressions;
 
 namespace Skua.App.Droid.Core.Scripts;
@@ -158,10 +159,8 @@ public static partial class CoreBotsOptions
             if (!written.Contains(item.Name) && Keep(item, previous))
                 lines.Add($"{item.Name}: {item.Value.Trim()}");
         }
-        Directory.CreateDirectory(optionsDir);
-        string temp = file + ".tmp";
-        File.WriteAllLines(temp, lines);
-        File.Move(temp, file, overwrite: true);
+        // Atomic and with a temporary name of its own: the options folder is shared by the army's processes.
+        AtomicFile.WriteAllLines(file, lines);
     }
 
     /// <summary>The lines of <paramref name="account"/>'s settings file (none when it does not exist).</summary>
@@ -196,10 +195,8 @@ public static partial class CoreBotsOptions
     public static void WriteLines(string optionsDir, string account, IEnumerable<string> lines)
     {
         string file = FileFor(optionsDir, account);
-        Directory.CreateDirectory(optionsDir);
-        string temp = file + ".tmp";
-        File.WriteAllLines(temp, lines);
-        File.Move(temp, file, overwrite: true);
+        // Atomic and with a temporary name of its own: the options folder is shared by the army's processes.
+        AtomicFile.WriteAllLines(file, lines);
     }
 
     private static bool Keep(ScriptOptionItem item, Dictionary<string, string> previous) =>
