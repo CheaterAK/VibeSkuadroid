@@ -61,6 +61,9 @@ public sealed record ScriptStatus(ScriptRunState State, string? ScriptPath, Date
 
     /// <summary>Running and paused.</summary>
     public bool IsPaused => Paused && State == ScriptRunState.Running;
+
+    /// <summary>Why the last run stopped (or did not start): whose side it is on, a sentence and the details. Null while it runs.</summary>
+    public Scheduler.StopVerdict? Verdict { get; init; }
 }
 
 /// <summary>How a script run is started (the defaults are a manual start).</summary>

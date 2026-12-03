@@ -673,7 +673,7 @@ public sealed class ScriptScheduler : IDisposable
                         lock (_gate)
                         {
                             _state = _state with { Attempts = after.Attempts + 1 };
-                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = "Retrying", Error = $"{error} (retry {after.Attempts + 1} of {entry.MaxRetries})" });
+                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = "Retrying", Error = $"{error} (retry {after.Attempts + 1} of {entry.MaxRetries})", Blame = result.Blame });
                         }
                         Persist();
                     }
@@ -681,7 +681,7 @@ public sealed class ScriptScheduler : IDisposable
                     {
                         lock (_gate)
                         {
-                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = result.Status, Error = error });
+                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = result.Status, Error = error, Blame = result.Blame });
                             _state = _state with { Running = false };
                             _phase = QueuePhase.Idle;
                             _text = $"Stopped: {entry.Name} failed. {error}";
@@ -693,7 +693,7 @@ public sealed class ScriptScheduler : IDisposable
                     }
                     else
                     {
-                        Advance(entry, result.Status, error);
+                        Advance(entry, result.Status, error, result.Blame);
                     }
                 }
 
@@ -733,7 +733,7 @@ public sealed class ScriptScheduler : IDisposable
         Cancelled,
     }
 
-    private sealed record RunResult(RunKind Kind, string Status = "Completed", string? Error = null, bool TimeUp = false)
+    private sealed record RunResult(RunKind Kind, string Status = "Completed", string? Error = null, bool TimeUp = false, string? Blame = null)
     {
         public static RunResult Done { get; } = new(RunKind.Completed);
 
@@ -748,7 +748,7 @@ public sealed class ScriptScheduler : IDisposable
             ct.ThrowIfCancellationRequested();
             string? path = TryFullPath(entry);
             if (path is null || !File.Exists(path))
-                return new RunResult(RunKind.Failed, "File Not Found", ErrorText.Summarize("No script at " + entry.Script));
+                return new RunResult(RunKind.Failed, "File Not Found", ErrorText.Summarize("No script at " + entry.Script), Blame: StopTriage.FromMessage("No script at " + entry.Script).BlameText);
 
             ApplyCoreBotsProfile(entry);
             SetPhase(QueuePhase.Running, $"Starting {entry.Name}...");
@@ -787,7 +787,8 @@ public sealed class ScriptScheduler : IDisposable
                     ScriptStatus now = _engine.Snapshot.Script;
                     if (!(now.IsBusy && SamePath(now.ScriptPath, path)))
                     {
-                        return new RunResult(RunKind.Failed, "Failed", ErrorText.Summarize(e.Message));
+                        StopVerdict? why = SamePath(now.ScriptPath, path) && now.Verdict is { } v ? v : StopTriage.FromMessage(e.Message);
+                        return new RunResult(RunKind.Failed, "Failed", ErrorText.Summarize(e.Message), Blame: why.BlameText);
                     }
                     // Skua's relogin restarted the same script in the meantime: that is this run.
                 }
@@ -873,7 +874,8 @@ public sealed class ScriptScheduler : IDisposable
                 return null;
             }
             if (ended.State == ScriptRunState.Faulted && SamePath(ended.ScriptPath, path))
-                return new RunResult(RunKind.Failed, ended.Message?.StartsWith("Compile error", StringComparison.Ordinal) == true ? "Failed" : "Crashed", ErrorText.Summarize(ended.Message));
+                return new RunResult(RunKind.Failed, ended.Message?.StartsWith("Compile error", StringComparison.Ordinal) == true ? "Failed" : "Crashed", ErrorText.Summarize(ended.Message),
+                    Blame: (ended.Verdict ?? StopTriage.FromMessage(ended.Message)).BlameText);
             return RunResult.Done;
         }
     }
@@ -968,12 +970,12 @@ public sealed class ScriptScheduler : IDisposable
 
     // ------------------------------------------------------------------ state helpers
 
-    private void Advance(QueueEntry entry, string status, string? error)
+    private void Advance(QueueEntry entry, string status, string? error, string? blame = null)
     {
         lock (_gate)
         {
             EntryResult r = ResultOf(_state, entry.Id);
-            _state = WithResult(_state, entry.Id, r with { Status = status, Error = error, RunsDone = _state.RunsDone, Elapsed = _state.EntryElapsed });
+            _state = WithResult(_state, entry.Id, r with { Status = status, Error = error, Blame = error is null ? null : blame, RunsDone = _state.RunsDone, Elapsed = _state.EntryElapsed });
             _state = _state with { Index = _state.Index + 1, RunsDone = 0, Attempts = 0, EntryElapsed = TimeSpan.Zero };
         }
         Persist();

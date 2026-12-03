@@ -222,6 +222,20 @@ public sealed partial class ScriptsViewModel : ObservableObject
 
     private bool CanStart() => SelectedEntry is { IsScript: true } && !ScriptBusy && !QueueRunning;
 
+    /// <summary>Why the last run stopped, when something went wrong: whose side it is on and who to tell. Null otherwise.</summary>
+    [ObservableProperty]
+    private string? _stopText;
+
+    /// <summary>The stop's details: the exception and its stack, the game calls that had no answer, the last log lines.</summary>
+    [ObservableProperty]
+    private string? _stopDetails;
+
+    [ObservableProperty]
+    private bool _showStopDetails;
+
+    [RelayCommand]
+    private void ToggleStopDetails() => ShowStopDetails = !ShowStopDetails;
+
     [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task StartAsync()
     {
@@ -512,6 +526,11 @@ public sealed partial class ScriptsViewModel : ObservableObject
         IsPaused = s.Script.IsPaused;
         CanPause = s.Script.State == ScriptRunState.Running && !s.Script.Paused && _host.Engine.CanPauseScript;
         ScriptStatus = Formatting.ScriptLine(s.Script);
+        Scheduler.StopVerdict? why = s.Script.IsBusy ? null : s.Script.Verdict;
+        StopText = why is { Blame: not Scheduler.StopBlame.None } ? $"{why.Headline} {why.Advice}" : null;
+        StopDetails = why?.Details;
+        if (why is null)
+            ShowStopDetails = false;
         CountersText = s.ScriptCounters?.Display;
         EditCoreBotsOptionsCommand.NotifyCanExecuteChanged();
         if (s.Script.ScriptPath is string path && path.StartsWith(_library.Root, StringComparison.Ordinal))

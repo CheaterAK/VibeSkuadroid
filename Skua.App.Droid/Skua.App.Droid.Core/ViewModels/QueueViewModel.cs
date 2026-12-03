@@ -524,7 +524,7 @@ public sealed partial class QueueItemViewModel : ObservableObject
         Summary = v.Entry.Summary;
         Status = v.Result.Status;
         IsCurrent = v.IsCurrent;
-        Error = v.Result.Error;
+        Error = v.Result.Error is string error && v.Result.Blame is { Length: > 0 } blame ? $"{blame}: {error}" : v.Result.Error;
         List<string> parts = new();
         if (v.Result.RunsDone > 0)
             parts.Add($"{v.Result.RunsDone} run{(v.Result.RunsDone == 1 ? string.Empty : "s")} done");

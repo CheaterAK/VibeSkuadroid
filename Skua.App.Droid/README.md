@@ -255,6 +255,19 @@ The same file has proper pages under Settings > Tools > *CoreBots options* (see 
 deaths, quests, drops, relogins); the script log (`script` lines), Skua's debug output (`skua`, debug level) and
 dialogs go to the Console.
 
+**Why it stopped** (`Core/Scheduler/StopTriage.cs`). Every stop or failed start gets a verdict on the script status
+(`ScriptStatus.Verdict`): **Script problem** (an exception thrown in the script's code, or the script stopped itself:
+CoreBots' own last log line, "Bot stopped due to a crash"), **App problem** (an exception thrown in this app or the
+headless client, or in Skua's code running on the headless bridge, with the game calls the bridge could not answer
+during the run from the Flash gap log), **Setup** (does not compile, file missing, not logged in or disconnected,
+network or server, out of memory, missing items or bank per CoreBots' message, a script refused by the script check),
+or nothing wrong (finished, Stop pressed). Where an exception was thrown is decided by the first stack frame that is
+not .NET's own: an assembly of a script load context is the script's, `Skua.App.Droid*` and `Skua.Core.Headless*` are
+the app's, other `Skua.*` is Skua's (its argument checks count as the script's). The Scripts page shows the sentence
+and who to tell, with *Details* (the exception and its stack, the unanswered game calls, the last 15 script, dialog and
+warning lines); the Console gets a "Why it stopped:" line, the queue prefixes its entry's error with the blame, and
+Diagnostics shows it (Engine section, and a "Last script stop" section in the share bundle).
+
 **Memory watchdog.** Follows the script state: never restarts while a script compiles, runs or stops; compile
 samples (Roslyn's transient peak) are neither the start-up baseline nor "over the threshold"; the idle grace starts
 when the script ends.

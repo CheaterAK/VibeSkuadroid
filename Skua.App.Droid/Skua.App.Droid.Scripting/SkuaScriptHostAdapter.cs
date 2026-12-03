@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Skua.App.Droid.Core.Engine;
 using Skua.App.Droid.Core.Notifications;
 using Skua.App.Droid.Core.Plugins;
+using Skua.App.Droid.Core.Scheduler;
 using Skua.App.Droid.Core.Scripts;
 using Skua.App.Droid.Core.Skills;
 using Skua.App.Droid.Plugins;
@@ -19,6 +20,7 @@ using Skua.Core.Scripts;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.Loader;
 using Compiler = Skua.Core.Compiler;
 
 namespace Skua.App.Droid.Scripting;
@@ -66,6 +68,13 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
     private ScriptStatus _status = ScriptStatus.Idle;
     private string? _loaded;
     private string? _runError;
+
+    // For the stop triage: the run's exception, whether someone asked it to stop, the gap log at its start, the last lines.
+    private Exception? _runException;
+    private volatile bool _stopRequested;
+    private Dictionary<string, long> _gapsAtStart = new(StringComparer.Ordinal);
+    private readonly Queue<string> _recentLines = new();
+    private const int RecentLines = 30;
     private long _reloginTriggeredTicks = long.MinValue;
     private volatile bool _autoRelogin = true;
     private DateTime _skillSetsLoaded = DateTime.MinValue;
@@ -314,6 +323,7 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         HeadlessSkuaSession? s = _skua;
         if (s is null)
             return;
+        _stopRequested = true;
         try
         {
             if (s.Game.IsConnected || s.ScriptRunning)
@@ -341,6 +351,7 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         if (s is null)
             return;
         s.Bot.Options.AutoRelogin = false;
+        _stopRequested = true;
         Interlocked.Exchange(ref _reloginTriggeredTicks, long.MinValue);
         if (s.Game.IsConnected || s.ScriptRunning)
             await s.LogoutAsync().WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
@@ -371,6 +382,8 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             if (_status.IsBusy)
                 throw new EngineException("A script is already running.");
             _runError = null;
+            _runException = null;
+            _stopRequested = false;
             _status = new ScriptStatus(ScriptRunState.Compiling, path, null, "Compiling...");
         }
         StatusChanged?.Invoke(this, Status);
@@ -403,7 +416,7 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             {
                 SetStatus(e.Declined
                     ? new ScriptStatus(ScriptRunState.Idle, path, null, "Not started.")
-                    : new ScriptStatus(ScriptRunState.Faulted, path, null, e.Message));
+                    : new ScriptStatus(ScriptRunState.Faulted, path, null, e.Message) { Verdict = StopTriage.Classify(new ScriptStopFacts { Message = e.Message }) });
                 Emit(e.Declined ? EngineLogLevel.Info : EngineLogLevel.Error, "scripts", e.Message);
                 throw;
             }
@@ -453,7 +466,11 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
 
         string message = failure is EngineException ? failure.Message : Describe(failure);
         Emit(EngineLogLevel.Error, "scripts", $"{Path.GetFileName(path)} did not start: {failure.Message}");
-        SetStatus(new ScriptStatus(ScriptRunState.Faulted, path, null, message));
+        StopVerdict verdict = Triage(failure is EngineException or ScriptCompileException ? null : failure, message, s);
+        SetStatus(new ScriptStatus(ScriptRunState.Faulted, path, null, message) { Verdict = verdict });
+        EmitVerdict(verdict);
+        if (failure is ScriptNotTrustedException refused)
+            throw refused;
         throw new EngineException(message, failure);
     }
 
@@ -482,6 +499,7 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         HeadlessSkuaSession? s = _skua;
         if (s is null)
             return;
+        _stopRequested = true;
         lock (_gate)
         {
             if (_status.State is ScriptRunState.Running)
@@ -652,18 +670,34 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             if (s is not null)
                 s.Bot.Options.AutoRelogin = _autoRelogin;
             string? path = s?.Scripts.LoadedScript is { Length: > 0 } p ? p : _loaded;
+            lock (_gate)
+            {
+                // A run Skua restarted by itself (relogin) starts its own triage.
+                _runError = null;
+                _runException = null;
+            }
+            _stopRequested = false;
+            _gapsAtStart = GapCounts(s);
+            lock (_recentLines)
+                _recentLines.Clear();
             SetStatus(new ScriptStatus(ScriptRunState.Running, path, DateTimeOffset.UtcNow, null));
             Emit(EngineLogLevel.Info, "scripts", $"{Path.GetFileName(path)} started.");
             return;
         }
         string? error;
+        Exception? exception;
         lock (_gate)
+        {
             error = _runError;
+            exception = _runException;
+        }
         ScriptStatus current = Status;
+        StopVerdict verdict = Triage(exception, error, s);
         SetStatus(error is null
-            ? new ScriptStatus(ScriptRunState.Idle, current.ScriptPath, null, "Stopped.")
-            : new ScriptStatus(ScriptRunState.Faulted, current.ScriptPath, null, error));
+            ? new ScriptStatus(ScriptRunState.Idle, current.ScriptPath, null, "Stopped.") { Verdict = verdict }
+            : new ScriptStatus(ScriptRunState.Faulted, current.ScriptPath, null, error) { Verdict = verdict });
         Emit(EngineLogLevel.Info, "scripts", $"{Path.GetFileName(current.ScriptPath)} stopped.");
+        EmitVerdict(verdict);
     }
 
     // A start refused by the trust check. Inside StartAsync its own handling reports it; outside, Skua restarted the
@@ -673,14 +707,20 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         if (Volatile.Read(ref _starting) > 0)
             return;
         Emit(EngineLogLevel.Error, "scripts", refusal.Message);
-        SetStatus(new ScriptStatus(ScriptRunState.Faulted, refusal.Report.ScriptPath, null, refusal.Message));
+        SetStatus(new ScriptStatus(ScriptRunState.Faulted, refusal.Report.ScriptPath, null, refusal.Message)
+        {
+            Verdict = StopTriage.Classify(new ScriptStopFacts { Message = refusal.Message }),
+        });
     }
 
     private void OnScriptError(object? sender, Exception e)
     {
         string message = Describe(e);
         lock (_gate)
+        {
             _runError = message;
+            _runException = e;
+        }
         Emit(EngineLogLevel.Error, "scripts", $"Script error: {e.GetType().Name}: {e.Message}");
         if (e.StackTrace is string trace)
             Emit(EngineLogLevel.Debug, "scripts", string.Join(Environment.NewLine, trace.Split('\n').Take(12)));
@@ -723,8 +763,109 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             "flash" => (EngineLogLevel.Debug, "flash"),
             _ => (EngineLogLevel.Debug, "game"),
         };
+        if (source is "script" or "dialog" || level >= EngineLogLevel.Warning)
+            Remember($"[{source}] {entry.Message}");
         Log?.Invoke(this, new LogEntry(entry.At, level, source, entry.Message));
     }
+
+    private void Remember(string line)
+    {
+        lock (_recentLines)
+        {
+            _recentLines.Enqueue(line.Length > 400 ? line[..400] : line);
+            while (_recentLines.Count > RecentLines)
+                _recentLines.Dequeue();
+        }
+    }
+
+    // ------------------------------------------------------------------ why a run stopped
+
+    /// <summary>The stop triage of a run (or a start that failed): whose side it is on, with the stack and the last lines.</summary>
+    private StopVerdict Triage(Exception? exception, string? message, HeadlessSkuaSession? s)
+    {
+        Exception? inner = exception is TargetInvocationException { InnerException: not null } t ? t.InnerException : exception;
+        List<string> recent;
+        lock (_recentLines)
+            recent = _recentLines.Select(l => l.StartsWith("[script] ", StringComparison.Ordinal) ? l["[script] ".Length..] : l).ToList();
+        Dictionary<string, long> before = _gapsAtStart;
+        List<string> gaps = s?.Gaps.Snapshot()
+            .Where(g => g.Count > (before.TryGetValue(GapKey(g.Kind.ToString(), g.Name), out long n) ? n : 0))
+            .Select(g => $"{g.Name} ({g.Kind})")
+            .ToList() ?? [];
+        try
+        {
+            return StopTriage.Classify(new ScriptStopFacts
+            {
+                Message = message,
+                ExceptionType = inner?.GetType().Name,
+                Frames = inner is null ? [] : Frames(inner),
+                StackTrace = inner?.StackTrace,
+                RecentLog = recent,
+                StoppedByUser = _stopRequested,
+                InGame = s?.Game.IsInGame ?? false,
+                FlashGaps = gaps,
+            });
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new StopVerdict(StopBlame.None, message ?? "Stopped.", $"(the stop could not be classified: {e.GetType().Name})");
+        }
+    }
+
+    private void EmitVerdict(StopVerdict verdict)
+    {
+        if (verdict.Blame == StopBlame.None)
+            return;
+        Emit(EngineLogLevel.Warning, "scripts", $"Why it stopped: {verdict.Headline} {verdict.Advice}");
+    }
+
+    /// <summary>Where each frame of <paramref name="e"/> comes from, where it was thrown first.</summary>
+    internal static IReadOnlyList<FrameOrigin> Frames(Exception e)
+    {
+        StackFrame[] frames;
+        try
+        {
+            frames = new StackTrace(e, false).GetFrames();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return [];
+        }
+        List<FrameOrigin> origins = new(frames.Length);
+        foreach (StackFrame frame in frames)
+        {
+            try
+            {
+                origins.Add(OriginOf(frame.GetMethod()?.Module.Assembly));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                origins.Add(FrameOrigin.Framework);
+            }
+        }
+        return origins;
+    }
+
+    /// <summary>Script (loaded by a script load context), this app and the headless client, Skua's libraries, or .NET.</summary>
+    public static FrameOrigin OriginOf(Assembly? assembly)
+    {
+        if (assembly is null)
+            return FrameOrigin.Framework;
+        if (AssemblyLoadContext.GetLoadContext(assembly) is Skua.Core.ScriptLoadContext)
+            return FrameOrigin.Script;
+        string name = assembly.GetName().Name ?? string.Empty;
+        if (name.StartsWith("Skua.App.Droid", StringComparison.Ordinal) || name.StartsWith("Skua.Core.Headless", StringComparison.Ordinal))
+            return FrameOrigin.App;
+        if (name.StartsWith("Skua.", StringComparison.Ordinal))
+            return FrameOrigin.Skua;
+        return FrameOrigin.Framework;
+    }
+
+    private static Dictionary<string, long> GapCounts(HeadlessSkuaSession? s) =>
+        s?.Gaps.Snapshot().GroupBy(g => GapKey(g.Kind.ToString(), g.Name)).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.Ordinal)
+        ?? new Dictionary<string, long>(StringComparer.Ordinal);
+
+    private static string GapKey(string kind, string name) => kind + "|" + name;
 
     private void Emit(EngineLogLevel level, string source, string message) =>
         Log?.Invoke(this, new LogEntry(DateTimeOffset.UtcNow, level, source, message));

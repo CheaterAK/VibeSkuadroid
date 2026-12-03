@@ -197,6 +197,8 @@ public static partial class DiagnosticsReport
             rows.Add(new("Running for", Duration(DateTimeOffset.UtcNow - started)));
         if (s.Script.Message is string message && message.Length > 0)
             rows.Add(new("Script message", message));
+        if (s.Script.Verdict is { } why && !s.Script.IsBusy)
+            rows.Add(new("Why it stopped", why.Blame == Scheduler.StopBlame.None ? why.Summary : $"{why.Headline} {why.Advice}"));
         if (s.ScriptCounters is ScriptCounters c)
             rows.Add(new("Counters", c.Display));
         if (s.BackgroundWork is string work)
@@ -321,6 +323,13 @@ public static partial class DiagnosticsReport
         Section(sb, "Connection", ConnectionRows(r.Connection, r.Rate, r.At));
         Section(sb, "Memory", MemoryRows(r.Memory));
         Section(sb, "Runtime helpers", RuntimeRows(r.Runtime));
+        if (r.Engine.Script.Verdict is { } stop)
+        {
+            sb.AppendLine().AppendLine("== Last script stop ==");
+            sb.AppendLine(stop.Headline);
+            if (stop.Details.Length > 0)
+                sb.AppendLine(stop.Details);
+        }
         sb.AppendLine().AppendLine("== Flash gaps ==");
         if (r.FlashGaps is null)
             sb.AppendLine("not available (no Skua host)");
