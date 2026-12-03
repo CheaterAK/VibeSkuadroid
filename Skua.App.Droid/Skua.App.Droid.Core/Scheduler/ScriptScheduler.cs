@@ -473,6 +473,32 @@ public sealed class ScriptScheduler : IDisposable
     /// <summary>Stops the queue and its script. The position is kept (Continue resumes there).</summary>
     public Task StopAsync() => StopCoreAsync("Stopped.", stopScript: true);
 
+    private volatile string? _hold;
+
+    /// <summary>Why the queue holds before its next run (the thermal cool-down), or null.</summary>
+    public string? HoldReason => _hold;
+
+    /// <summary>
+    /// Holds the queue before its next run (a run in progress goes on) while <paramref name="reason"/> is set; null
+    /// releases it. Used by the thermal cool-down.
+    /// </summary>
+    public void SetHold(string? reason)
+    {
+        string? before = _hold;
+        _hold = string.IsNullOrWhiteSpace(reason) ? null : reason;
+        if (before != _hold && IsRunning)
+            Log(EngineLogLevel.Info, _hold is null ? "Queue: continuing (no longer held)." : $"Queue: holding before the next run: {_hold}.");
+    }
+
+    private async Task WaitWhileHeldAsync(QueueEntry entry, CancellationToken ct)
+    {
+        while (_hold is string reason)
+        {
+            SetPhase(QueuePhase.Waiting, $"Holding before {entry.Name}: {reason}.");
+            await Task.Delay(_options.PollInterval, _time, ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// The game view takes the account (one session per account): stops the queue and its script, keeping the position;
     /// the interrupted run is not counted and runs again on <see cref="ContinueAfterGameView"/>. True when it was running.
@@ -626,6 +652,7 @@ public sealed class ScriptScheduler : IDisposable
                 }
 
                 await WaitOnlineAsync(entry, ct).ConfigureAwait(false);
+                await WaitWhileHeldAsync(entry, ct).ConfigureAwait(false);
 
                 if (_runsThisStart > 0 && RestartBetweenRuns is Func<string, bool> restart
                     && restart($"memory over the threshold before queue entry {s.Index + 1} ({entry.Name})"))
@@ -673,7 +700,7 @@ public sealed class ScriptScheduler : IDisposable
                         lock (_gate)
                         {
                             _state = _state with { Attempts = after.Attempts + 1 };
-                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = "Retrying", Error = $"{error} (retry {after.Attempts + 1} of {entry.MaxRetries})" });
+                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = "Retrying", Error = $"{error} (retry {after.Attempts + 1} of {entry.MaxRetries})", Blame = result.Blame });
                         }
                         Persist();
                     }
@@ -681,7 +708,7 @@ public sealed class ScriptScheduler : IDisposable
                     {
                         lock (_gate)
                         {
-                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = result.Status, Error = error });
+                            _state = WithResult(_state, entry.Id, ResultOf(_state, entry.Id) with { Status = result.Status, Error = error, Blame = result.Blame });
                             _state = _state with { Running = false };
                             _phase = QueuePhase.Idle;
                             _text = $"Stopped: {entry.Name} failed. {error}";
@@ -693,7 +720,7 @@ public sealed class ScriptScheduler : IDisposable
                     }
                     else
                     {
-                        Advance(entry, result.Status, error);
+                        Advance(entry, result.Status, error, result.Blame);
                     }
                 }
 
@@ -733,7 +760,7 @@ public sealed class ScriptScheduler : IDisposable
         Cancelled,
     }
 
-    private sealed record RunResult(RunKind Kind, string Status = "Completed", string? Error = null, bool TimeUp = false)
+    private sealed record RunResult(RunKind Kind, string Status = "Completed", string? Error = null, bool TimeUp = false, string? Blame = null)
     {
         public static RunResult Done { get; } = new(RunKind.Completed);
 
@@ -748,7 +775,7 @@ public sealed class ScriptScheduler : IDisposable
             ct.ThrowIfCancellationRequested();
             string? path = TryFullPath(entry);
             if (path is null || !File.Exists(path))
-                return new RunResult(RunKind.Failed, "File Not Found", ErrorText.Summarize("No script at " + entry.Script));
+                return new RunResult(RunKind.Failed, "File Not Found", ErrorText.Summarize("No script at " + entry.Script), Blame: StopTriage.FromMessage("No script at " + entry.Script).BlameText);
 
             ApplyCoreBotsProfile(entry);
             SetPhase(QueuePhase.Running, $"Starting {entry.Name}...");
@@ -776,7 +803,7 @@ public sealed class ScriptScheduler : IDisposable
                 {
                     QueueStatus at = Status;
                     Log(EngineLogLevel.Info, $"Queue: starting {entry.Name} ({at.Index + 1}/{at.Count}).");
-                    Task start = _engine.StartScriptAsync(path, new ScriptStartOptions(entry.OptionStorage, Silent: true), ct);
+                    Task start = _engine.StartScriptAsync(path, new ScriptStartOptions(entry.OptionStorage, Silent: true, Unattended: true), ct);
                     // "Running" only once the engine has the start: a pause by whoever sees it then waits for the
                     // start (or finds the script running) instead of finding no script.
                     SetResult(entry, "Running", null);
@@ -787,7 +814,8 @@ public sealed class ScriptScheduler : IDisposable
                     ScriptStatus now = _engine.Snapshot.Script;
                     if (!(now.IsBusy && SamePath(now.ScriptPath, path)))
                     {
-                        return new RunResult(RunKind.Failed, "Failed", ErrorText.Summarize(e.Message));
+                        StopVerdict? why = SamePath(now.ScriptPath, path) && now.Verdict is { } v ? v : StopTriage.FromMessage(e.Message);
+                        return new RunResult(RunKind.Failed, "Failed", ErrorText.Summarize(e.Message), Blame: why.BlameText);
                     }
                     // Skua's relogin restarted the same script in the meantime: that is this run.
                 }
@@ -873,7 +901,8 @@ public sealed class ScriptScheduler : IDisposable
                 return null;
             }
             if (ended.State == ScriptRunState.Faulted && SamePath(ended.ScriptPath, path))
-                return new RunResult(RunKind.Failed, ended.Message?.StartsWith("Compile error", StringComparison.Ordinal) == true ? "Failed" : "Crashed", ErrorText.Summarize(ended.Message));
+                return new RunResult(RunKind.Failed, ended.Message?.StartsWith("Compile error", StringComparison.Ordinal) == true ? "Failed" : "Crashed", ErrorText.Summarize(ended.Message),
+                    Blame: (ended.Verdict ?? StopTriage.FromMessage(ended.Message)).BlameText);
             return RunResult.Done;
         }
     }
@@ -968,12 +997,12 @@ public sealed class ScriptScheduler : IDisposable
 
     // ------------------------------------------------------------------ state helpers
 
-    private void Advance(QueueEntry entry, string status, string? error)
+    private void Advance(QueueEntry entry, string status, string? error, string? blame = null)
     {
         lock (_gate)
         {
             EntryResult r = ResultOf(_state, entry.Id);
-            _state = WithResult(_state, entry.Id, r with { Status = status, Error = error, RunsDone = _state.RunsDone, Elapsed = _state.EntryElapsed });
+            _state = WithResult(_state, entry.Id, r with { Status = status, Error = error, Blame = error is null ? null : blame, RunsDone = _state.RunsDone, Elapsed = _state.EntryElapsed });
             _state = _state with { Index = _state.Index + 1, RunsDone = 0, Attempts = 0, EntryElapsed = TimeSpan.Zero };
         }
         Persist();

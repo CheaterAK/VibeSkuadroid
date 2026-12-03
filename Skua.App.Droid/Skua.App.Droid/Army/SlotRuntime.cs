@@ -8,6 +8,7 @@ using Skua.App.Droid.Core.Engine;
 using Skua.App.Droid.Core.Hosting;
 using Skua.App.Droid.Core.Platform;
 using Skua.App.Droid.Core.Scheduler;
+using Skua.App.Droid.Core.Scripts;
 using Skua.App.Droid.Core.Security;
 using Skua.App.Droid.Core.Settings;
 using Skua.App.Droid.Diagnostics;
@@ -88,8 +89,13 @@ internal static class SlotRuntime
         // The one Keystore-backed store of the app: this process decrypts only the entry of the account it logs in.
         ISecretStore secrets = EngineRuntime.CreateSecretStore(application, paths.SecretsDir);
         ScriptReferenceSet references = EngineRuntime.LoadScriptReferences(application);
+        // The main process's trust files (read only here): a slot runs only verified versions or versions the user chose
+        // to always trust; nobody is asked in a slot, so anything else is refused and said so.
+        ScriptTrustGate trust = EngineRuntime.CreateScriptTrust(layout.Main, paths, secrets);
+        trust.Refused += (_, refusal) => EngineService.PostScriptNotice(application, $"Slot {Slot}: {refusal.Message}");
         IScriptHost scripts = new SkuaScriptHostAdapter(references, new ScriptAssemblyStore(), paths.ScriptsDir)
         {
+            Trust = trust,
             // This slot's own compiler process (":compilerN", this slot's HOME and cache); one compile at a time app-wide.
             Precompiler = new ScriptPrecompiler(new Compiler.CompilerClient(application, Slot), references.Identity,
                 () => ScriptPrecompiler.RefuseInProcessFor(AndroidArmyPlatform.Read(application))),

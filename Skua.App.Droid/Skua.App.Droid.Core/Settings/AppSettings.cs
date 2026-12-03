@@ -48,6 +48,15 @@ public sealed record AppSettings
     /// <summary>Maps joined from the Control page, newest first.</summary>
     public IReadOnlyList<string>? RecentMaps { get; init; }
 
+    /// <summary>Hold the script queue when the phone gets hot (<see cref="ThermalPauseLevel"/>); off by default.</summary>
+    public bool ThermalPause { get; init; }
+
+    /// <summary>Android thermal status that holds the queue (2 MODERATE .. 5 EMERGENCY; default 3 SEVERE, where throttling starts).</summary>
+    public int ThermalPauseLevel { get; init; } = 3;
+
+    /// <summary>Also pause the running script (Skua's pause, resumed when it cools); off: only the queue waits between runs.</summary>
+    public bool ThermalPauseScript { get; init; }
+
     /// <summary>How the game view renders and its memory limit (null: the defaults).</summary>
     public global::Skua.App.Droid.Core.GameView.GameViewOptions? GameView { get; init; }
 
@@ -58,6 +67,7 @@ public sealed record AppSettings
     public AppSettings Normalized() => this with
     {
         MemoryThresholdMb = Math.Clamp(MemoryThresholdMb, MinMemoryThresholdMb, MaxMemoryThresholdMb),
+        ThermalPauseLevel = Math.Clamp(ThermalPauseLevel, 2, 5),
         AccountName = string.IsNullOrWhiteSpace(AccountName) ? null : AccountName.Trim(),
         RememberedAccount = string.IsNullOrWhiteSpace(RememberedAccount) ? null : RememberedAccount.Trim(),
         Server = string.IsNullOrWhiteSpace(Server) ? null : Server.Trim(),

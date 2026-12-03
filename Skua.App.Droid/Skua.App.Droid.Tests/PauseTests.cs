@@ -30,7 +30,8 @@ public partial class SessionIntegrationTests
         """;
 
     /// <summary>The app engine on the real Skua host (the adapter over HeadlessSkuaSession) against the fake server.</summary>
-    internal static (HeadlessBotEngine Engine, SkuaScriptHostAdapter Host) NewSkuaEngine(FakeAqw aqw, ScriptAssemblyStore? store = null, bool autoReconnect = true)
+    internal static (HeadlessBotEngine Engine, SkuaScriptHostAdapter Host) NewSkuaEngine(FakeAqw aqw, ScriptAssemblyStore? store = null, bool autoReconnect = true,
+        Skua.App.Droid.Core.Scripts.ScriptTrustGate? trust = null)
     {
         SkuaScriptHostAdapter host = new(null, store ?? new ScriptAssemblyStore(), ClientFileSources.SkuaScriptsDIR, o =>
         {
@@ -41,7 +42,10 @@ public partial class SessionIntegrationTests
                 Client = new GameClientOptions { MapLoadTime = TimeSpan.FromMilliseconds(200) },
                 DownloadMapCells = false,
             };
-        });
+        })
+        {
+            Trust = trust,
+        };
         HeadlessBotEngine engine = new(new HeadlessEngineOptions
         {
             SessionFactory = () => throw new InvalidOperationException("the host owns the session"),

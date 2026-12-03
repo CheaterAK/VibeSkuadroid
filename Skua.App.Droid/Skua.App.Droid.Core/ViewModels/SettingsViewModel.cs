@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Skua.App.Droid.Core.Engine;
 using Skua.App.Droid.Core.Hosting;
+using Skua.App.Droid.Core.Scripts;
 using Skua.App.Droid.Core.Settings;
 
 namespace Skua.App.Droid.Core.ViewModels;
@@ -18,6 +19,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _services = services;
         _host = services.Host;
         Load(_host.Settings.Current);
+        RefreshScriptTrust();
         Tools = new ToolsViewModel();
         GamePages = GameToolPages.AddTo(Tools, services);
         _notificationTools = NotificationTools.AddTo(Tools, services);
@@ -69,7 +71,12 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(Title));
     }
 
-    partial void OnIsActiveChanged(bool value) => UpdateToolsVisible();
+    partial void OnIsActiveChanged(bool value)
+    {
+        UpdateToolsVisible();
+        if (value)
+            RefreshScriptTrust(); // a sync or a trust choice may have changed it since
+    }
 
     private bool _uiVisible = true;
 
@@ -170,6 +177,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         AutoRestartOnMemory = s.AutoRestartOnMemory;
         MemoryThresholdMb = s.MemoryThresholdMb;
         WifiLock = s.WifiLockWhileScriptRuns;
+        ThermalPause = s.ThermalPause;
+        ThermalLevelIndex = Math.Clamp(s.ThermalPauseLevel, 2, 5) - 2;
+        ThermalPauseScript = s.ThermalPauseScript;
         ClientVersion = s.ClientVersion ?? string.Empty;
         HasRememberedPassword = _host.RememberedAccount is not null; // metadata only, nothing decrypted
         _loading = false;
@@ -203,6 +213,130 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         }
     }
 
+    // ------------------------------------------------------------------ script check
+
+    /// <summary>The script check exists in this host (Settings shows its switch).</summary>
+    public bool HasScriptTrust => _services.ScriptTrust is not null;
+
+    /// <summary>Check scripts before they run (default on). Stored sealed with the trust key, not in settings.json, so a script cannot switch it off by writing a file.</summary>
+    [ObservableProperty]
+    private bool _scriptCheckEnabled = true;
+
+    /// <summary>What the check knows: the official list and how many versions are always trusted.</summary>
+    [ObservableProperty]
+    private string _scriptTrustText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ForgetTrustedScriptsCommand))]
+    private int _trustedScriptCount;
+
+    private bool _loadingTrust;
+
+    /// <summary>Reads the check's state on a worker thread (the first read may decrypt the trust key).</summary>
+    public void RefreshScriptTrust()
+    {
+        if (_services.ScriptTrust is not { } trust)
+            return;
+        _ = Task.Run(() =>
+        {
+            ScriptTrustStore store = trust.Store;
+            bool enabled = store.CheckEnabled;
+            OfficialListInfo official = store.Official;
+            int trusted = store.Trusted.Count;
+            string text = (official.Available
+                    ? $"Checked against {official.Scripts} community scripts (list from {official.SyncedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm})."
+                    : "No checked list of community scripts yet: sync community scripts (Scripts page) once, or every script asks first.")
+                + $" {trusted} version(s) always trusted."
+                + (store.Problem is string problem ? " " + problem : string.Empty);
+            _services.Dispatcher.Post(() =>
+            {
+                _loadingTrust = true;
+                ScriptCheckEnabled = enabled;
+                _loadingTrust = false;
+                TrustedScriptCount = trusted;
+                ScriptTrustText = text;
+            });
+        });
+    }
+
+    partial void OnScriptCheckEnabledChanged(bool value)
+    {
+        if (_loadingTrust || _services.ScriptTrust is not { } trust)
+            return;
+        _ = Task.Run(() =>
+        {
+            string message;
+            try
+            {
+                trust.Store.SetCheckEnabled(value);
+                message = value
+                    ? "Scripts are checked before they run."
+                    : "Scripts now run without the check, including in the queue and the army. Turn it back on any time.";
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                message = $"Could not change the script check: {e.Message}";
+            }
+            _services.Dispatcher.Post(() => Message = message);
+            RefreshScriptTrust();
+        });
+    }
+
+    private bool CanForgetTrustedScripts() => TrustedScriptCount > 0;
+
+    [RelayCommand(CanExecute = nameof(CanForgetTrustedScripts))]
+    private void ForgetTrustedScripts()
+    {
+        if (_services.ScriptTrust is not { } trust)
+            return;
+        _ = Task.Run(() =>
+        {
+            string message;
+            try
+            {
+                trust.Store.ForgetTrusted();
+                message = "Trusted script versions forgotten: scripts that are not community versions ask again.";
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                message = $"Could not forget them: {e.Message}";
+            }
+            _services.Dispatcher.Post(() => Message = message);
+            RefreshScriptTrust();
+        });
+    }
+
+    // ------------------------------------------------------------------ cool-down
+
+    /// <summary>The cool-down exists here (Android).</summary>
+    public bool HasThermal => _services.Thermal is not null;
+
+    /// <summary>The levels offered for the cool-down (index 0 = MODERATE).</summary>
+    public IReadOnlyList<string> ThermalLevels { get; } = ["MODERATE", "SEVERE (throttling starts)", "CRITICAL", "EMERGENCY"];
+
+    [ObservableProperty]
+    private bool _thermalPause;
+
+    [ObservableProperty]
+    private int _thermalLevelIndex = 1;
+
+    [ObservableProperty]
+    private bool _thermalPauseScript;
+
+    /// <summary>The heat and battery now.</summary>
+    [ObservableProperty]
+    private string _thermalText = string.Empty;
+
+    partial void OnThermalPauseChanged(bool value) => Save(s => s with { ThermalPause = value });
+
+    partial void OnThermalLevelIndexChanged(int value)
+    {
+        if (value >= 0)
+            Save(s => s with { ThermalPauseLevel = value + 2 });
+    }
+
+    partial void OnThermalPauseScriptChanged(bool value) => Save(s => s with { ThermalPauseScript = value });
+
     [RelayCommand]
     private void ForgetPassword()
     {
@@ -231,6 +365,11 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
 
     public void RefreshPlatformState()
     {
+        if (_services.Thermal is { } thermal)
+        {
+            Diagnostics.ThermalSample? last = thermal.Last;
+            ThermalText = last is null ? string.Empty : "Now: " + last.Describe() + (thermal.Holding ? " (the queue is held)" : string.Empty);
+        }
         NotificationsAllowed = _host.Platform.NotificationsAllowed;
         BatteryExempt = _host.Platform.IgnoringBatteryOptimizations;
     }

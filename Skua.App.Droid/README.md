@@ -105,7 +105,10 @@ foreground or background, script state, connection, RSS, and the collector (`Cor
 heap, committed, the allocation rate since the previous heartbeat (MB/s: the garbage that drives the collector),
 minor/major collections, and the longest stall since the previous heartbeat plus the last stall over 100 ms (with
 whether a nursery or major collection ran in it); heartbeats add PSS split into anonymous memory and file pages, and
-what is swapped out (`/proc/self/smaps_rollup`). Mono reports no pause times, so a probe thread sleeps
+what is swapped out (`/proc/self/smaps_rollup`), and the phone's heat and battery (`Diagnostics/AndroidThermalSource.cs`:
+PowerManager's thermal status, API 29+; thermal headroom forecast 10 s ahead, API 30+, read at most every 10 s;
+battery temperature, level and charging from the sticky `ACTION_BATTERY_CHANGED`; e.g. `thermal MODERATE, headroom
+0.82, battery 38.5 C 72% charging`, also in the startup marker as `thermal=`). Mono reports no pause times, so a probe thread sleeps
 50 ms in a loop and measures its oversleep: a stop-the-world collection stops it too. It goes to the events log, to
 the startup marker and (Android 11+) to the process state summary Android returns with that process's exit record (the
 GC part only to the log and the marker: the summary is limited to 127 bytes), so the report says what the app was
@@ -255,6 +258,19 @@ The same file has proper pages under Settings > Tools > *CoreBots options* (see 
 deaths, quests, drops, relogins); the script log (`script` lines), Skua's debug output (`skua`, debug level) and
 dialogs go to the Console.
 
+**Why it stopped** (`Core/Scheduler/StopTriage.cs`). Every stop or failed start gets a verdict on the script status
+(`ScriptStatus.Verdict`): **Script problem** (an exception thrown in the script's code, or the script stopped itself:
+CoreBots' own last log line, "Bot stopped due to a crash"), **App problem** (an exception thrown in this app or the
+headless client, or in Skua's code running on the headless bridge, with the game calls the bridge could not answer
+during the run from the Flash gap log), **Setup** (does not compile, file missing, not logged in or disconnected,
+network or server, out of memory, missing items or bank per CoreBots' message, a script refused by the script check),
+or nothing wrong (finished, Stop pressed). Where an exception was thrown is decided by the first stack frame that is
+not .NET's own: an assembly of a script load context is the script's, `Skua.App.Droid*` and `Skua.Core.Headless*` are
+the app's, other `Skua.*` is Skua's (its argument checks count as the script's). The Scripts page shows the sentence
+and who to tell, with *Details* (the exception and its stack, the unanswered game calls, the last 15 script, dialog and
+warning lines); the Console gets a "Why it stopped:" line, the queue prefixes its entry's error with the blame, and
+Diagnostics shows it (Engine section, and a "Last script stop" section in the share bundle).
+
 **Memory watchdog.** Follows the script state: never restarts while a script compiles, runs or stops; compile
 samples (Roslyn's transient peak) are neither the start-up baseline nor "over the threshold"; the idle grace starts
 when the script ends.
@@ -309,6 +325,62 @@ Measured once from Linux: 1953 scripts (13.2 MB) in 28 s.
 
 Reference images scripts compile against are packed as APK assets under `assets/script-refs/` by
 `ScriptReferences.targets`; the tests compile real scripts through Skua.Core against exactly that set.
+
+## Script check (before a script runs)
+
+Scripts run inside the app's process with everything the app has, saved logins included (see Army: a script in any
+slot could read every account's vault entry). So before a script runs, the app checks that it is the community version
+it downloaded and verified (`Core/Scripts/Trust/`):
+
+* **What is checked.** The script and every file it compiles from: its `//cs_include` files transitively and its
+  `//cs_ref` libraries, resolved by Skua's own `IScriptPathResolver` (every line is scanned, a superset of what Skua
+  reads). Each file's SHA-256 is compared with the **official list**: every SHA-256 the repository's `scripts.json`
+  listed in a verified sync (`ScriptRepositorySync` records it after the index passed its checks; versions of earlier
+  syncs stay known, up to 30,000).
+* **Attended start** (Scripts page, Dashboard, Daily Tracker, game view restart, *Options*, which creates the script
+  object and so runs its constructor): if a file is not official, a dialog over the whole app lists the files ("differs
+  from the community version", "not from the community repository", "compiled library") with **Run once**, **Always
+  trust this exact version** and **Cancel**. The wording is neutral: own and edited scripts are normal. The question
+  never blocks a thread (the start awaits it; Back cancels).
+* **Unattended start** (the queue, Load Script to All and army slots, Skua's relogin restart): never asks. Only
+  official versions and versions trusted for good run; anything else is refused with a log line, the queue's error,
+  a Notification Center entry and a system notice ("Script not started"). The queue's Start/Continue and the Army page's
+  Load Script to All ask beforehand, while someone is there, offering only "Always trust".
+* **Every start path.** The app's own start, the options compile, and Skua's own starts: a new Skua.Core seam,
+  `ScriptManager.StartGate`, is called at every `StartScript` (relogin restart, `RestartScriptAsync`) right before the
+  file is read. "Run once" covers Skua's restart of that run, unless a file changed in between; the next start by hand
+  asks again.
+* **"Always trust" is keyed by content**: a SHA-256 over the contents of the files that are not official (sorted).
+  Any edit to one of them asks again; an update of an official include (CoreBots) does not.
+* **Settings > Scripts**: *Check scripts before they run* (on by default), the official list's age, *Forget trusted
+  versions*.
+
+**Where the decisions live.** `files/droid/script-official.sealed` (the official list) and `script-trust.sealed` (the
+switch and the trusted versions), in the main process's folder (army slots read the same files, never write). Each is
+authenticated with HMAC-SHA256 under a 32-byte key that is an entry of the Keystore-protected secret store
+(`no_backup/secrets`, entry `script-trust-key`, AES-256-GCM with the non-exportable Keystore key), bound to its
+purpose (the two files cannot be swapped). A file that fails the check is ignored as if absent: no official list
+(everything asks or is refused), nothing trusted, the check **on**. The switch is deliberately not in `settings.json`,
+which any script could rewrite. A Keystore that fails transiently verifies nothing for now and never makes a new key.
+Without a secret store (desktop preview) the key lives in memory for the process only.
+
+**Threat model and what is left.**
+* It stops unverified code **before it first runs** without the user knowing: an imported or edited script, a
+  community file changed on disk, a planted include. It is a tripwire with a clear question, not a sandbox.
+* It does not protect against a script **the user allowed**: such a script runs in-process with the app's rights; it
+  can read the vault, call the secret store and seal its own trust entries, or patch anything in memory. The seal only
+  raises the bar from "write a file" to "write code against this app's internals". Android has no sandbox inside a
+  process.
+* Trust in the official list is trust in github.com/auqw/Scripts (HTTPS, fixed owner and repository, per-file
+  SHA-256); a malicious commit there is official.
+* Skua's compiled-script cache (`Scripts/Cached-Scripts`, keyed by a hash of the source) is not covered: code that
+  already ran could plant an assembly there under the name of an official script's compile. Only code that ran can do
+  that.
+* Between the check and Skua reading the file there is a short window (`StartGate` runs right before the read);
+  only code already running in the app, or another app process, could swap a file in it.
+* Existing installs start with no official list (nothing on disk is trusted from before): until the first sync after
+  the update, community scripts ask once by hand and the queue refuses them. A sync also repairs edited community
+  files.
 
 ## Tools
 
@@ -631,6 +703,8 @@ Settings tab shows the hub and the app is in the foreground.
   longest stall since the last heartbeat and the last one over 0.1 s, with the collection that ran in it), loaded
   script assemblies, thread pool, the watchdog's threshold, mode and current verdict. The memory line on the Dashboard
   shows the managed heap next to the RSS ("725 MB (heap 150)").
+* **Device**: thermal status (SEVERE and above: Android throttles the CPU), thermal headroom, battery temperature,
+  level and charging, and whether the cool-down holds the queue.
 * **Flash gaps**: `HeadlessFlashUtil`'s gap log (Missing / Impossible / Approximated, name and argument shape, count,
   what was answered instead), most frequent first.
 * **Process exits**: the exits Android reported (the `previous exit (...)` lines the crash reporting writes to the
@@ -656,6 +730,17 @@ live in the connection, not in the script). A script that never calls Sleep or W
 Stop works while paused (Skua cancels the wait). If the connection drops while paused, Skua's relogin restarts the
 script unpaused, as on the desktop. The notification's Pause/Resume action is an explicit, immutable PendingIntent
 to the engine service, which is not exported.
+
+## Cool-down (Settings > Background)
+
+Optional, **off by default** (`Core/Diagnostics/Thermal.cs`, `ThermalGuard`, read every 20 s): *Hold the script queue
+when the phone gets hot* at a chosen Android thermal status (MODERATE, **SEVERE** by default, CRITICAL, EMERGENCY).
+At that level the queue waits before its next run (`ScriptScheduler.SetHold`: "Holding before X: the phone is hot
+(...)"); a run in progress goes on, nothing is stopped. With *Also pause the running script* the running script is
+paused with Skua's pause as well. When the phone cools to MODERATE (or one level below the chosen one, if that is
+lower) the queue continues and a script the cool-down paused resumes. Each change is logged and shown in the
+Notification Center and as a system notice ("Cooling down" / "Cooled down"). The status needs Android 10+; on older
+phones only the battery is shown and the cool-down never triggers.
 
 ## Script queue
 

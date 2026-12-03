@@ -204,6 +204,14 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
     /// </summary>
     public Func<ScriptLoadContext>? LoadContextFactory { get; set; }
 
+    /// <summary>
+    /// Asked at every <see cref="StartScript"/> (whoever calls it: the host, the relogin restart, <see cref="RestartScriptAsync"/>)
+    /// with the full path of the loaded script, before any of it is read or compiled. A non-null result refuses the
+    /// start and is what <see cref="StartScript"/> returns. Null (the default) allows every start, as before. A host
+    /// that checks scripts before they run (Android: is this the verified community version?) supplies it.
+    /// </summary>
+    public Func<string, Exception?>? StartGate { get; set; }
+
     public IScriptOptionContainer? RunningConfig { get; private set; }
 
     public string? OverrideStorage { get; set; }
@@ -245,6 +253,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             await StopAutoForScriptAsync();
 
             UnloadPreviousScript();
+
+            if (StartGate?.Invoke(LoadedScript) is Exception refused)
+                throw refused;
 
             string scriptContent = File.ReadAllText(LoadedScript);
             object? script = await Task.Run(() => Compile(scriptContent));

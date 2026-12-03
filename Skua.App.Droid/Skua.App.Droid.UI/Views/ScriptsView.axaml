@@ -41,6 +41,11 @@
       <StackPanel Grid.Row="4" Spacing="6" Margin="0,8,0,0">
         <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding LoadedScript, StringFormat='Loaded: {0}'}" IsVisible="{Binding LoadedScript, Converter={x:Static ObjectConverters.IsNotNull}}" />
         <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding ScriptStatus}" />
+        <StackPanel Spacing="4" IsVisible="{Binding StopText, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <TextBlock TextWrapping="Wrap" FontSize="13" Text="{Binding StopText}" />
+          <Button Classes="small" HorizontalAlignment="Left" Content="Details" Command="{Binding ToggleStopDetailsCommand}" />
+          <SelectableTextBlock Classes="muted" FontSize="12" TextWrapping="Wrap" Text="{Binding StopDetails}" IsVisible="{Binding ShowStopDetails}" />
+        </StackPanel>
         <TextBlock Classes="muted" Text="{Binding CountersText}" IsVisible="{Binding CountersText, Converter={x:Static ObjectConverters.IsNotNull}}" />
         <Grid ColumnDefinitions="*,*,*,*">
           <Button Classes="primary" HorizontalAlignment="Stretch" Margin="0,0,4,0" Content="Start" Command="{Binding StartCommand}" />

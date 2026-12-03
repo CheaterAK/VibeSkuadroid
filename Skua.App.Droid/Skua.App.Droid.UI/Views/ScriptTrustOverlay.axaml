@@ -1,0 +1,34 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Skua.App.Droid.Core.ViewModels"
+             x:Class="Skua.App.Droid.UI.Views.ScriptTrustOverlay"
+             x:DataType="vm:ScriptTrustPromptViewModel"
+             IsVisible="{Binding IsOpen}">
+  <!-- Before a script that is not the verified community version runs: which files, Run once / Always trust / Cancel. -->
+  <Border Background="#CC000000">
+    <Border Classes="card" VerticalAlignment="Center" Margin="16" BorderBrush="{StaticResource BorderStrongBrush}">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="title" TextWrapping="Wrap" Text="{Binding Title}" />
+        <TextBlock TextWrapping="Wrap" Text="{Binding Text}" />
+        <ScrollViewer MaxHeight="220">
+          <ItemsControl ItemsSource="{Binding Files}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ScriptTrustFileRow">
+                <StackPanel Margin="0,0,0,6">
+                  <TextBlock TextWrapping="Wrap" FontSize="13" Text="{Binding Path}" />
+                  <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding Origin}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding Note}" />
+        <StackPanel Spacing="6">
+          <Button HorizontalAlignment="Stretch" Content="Run once" Command="{Binding RunOnceCommand}" IsVisible="{Binding AllowRunOnce}" />
+          <Button HorizontalAlignment="Stretch" Classes="primary" Content="Always trust this exact version" Command="{Binding AlwaysTrustCommand}" />
+          <Button HorizontalAlignment="Stretch" Content="Cancel" Command="{Binding CancelCommand}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Border>
+</UserControl>

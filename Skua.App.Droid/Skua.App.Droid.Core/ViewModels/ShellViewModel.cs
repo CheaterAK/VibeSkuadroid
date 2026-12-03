@@ -37,6 +37,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         _services = services;
         _host = services.Host;
+        // The script trust dialog first: every page that starts a script can ask through it.
+        TrustPrompt = new ScriptTrustPromptViewModel(services.Dispatcher);
+        if (services.ScriptTrust is { } trust)
+            trust.Prompt = TrustPrompt;
         Login = new LoginViewModel(services);
         GameView = new GameViewViewModel(services);
         Dashboard = new DashboardViewModel(services, GameView);
@@ -68,6 +72,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     }
 
     public LoginViewModel Login { get; }
+
+    /// <summary>The "not the community version" dialog over the whole app (the script trust check asks through it).</summary>
+    public ScriptTrustPromptViewModel TrustPrompt { get; }
 
     public DashboardViewModel Dashboard { get; }
 
@@ -181,6 +188,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// <summary>System back: returns to the home page first; false when already there (the activity then goes to the background).</summary>
     public bool GoBack()
     {
+        if (TrustPrompt.CancelIfOpen())
+            return true;
         if (CurrentPage is AppPage.Home or AppPage.Control && GameView.CloseOverlay())
             return true;
         if (CurrentPage == AppPage.Scripts && (Scripts.CloseOverlay() || Scripts.GoUp()))
@@ -339,6 +348,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (_services.ScriptTrust is { } trust && ReferenceEquals(trust.Prompt, TrustPrompt))
+            trust.Prompt = null;
+        TrustPrompt.CancelIfOpen();
         _host.Engine.SnapshotChanged -= OnSnapshotChanged;
         _host.MemoryVerdictChanged -= OnMemoryVerdictChanged;
         Console.Dispose();

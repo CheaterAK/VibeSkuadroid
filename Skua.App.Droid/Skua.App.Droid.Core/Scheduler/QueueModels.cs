@@ -104,6 +104,9 @@ public sealed record Playlist(string Name, IReadOnlyList<QueueEntry> Entries, bo
 /// <param name="Error">Plain-English reason of the last failure.</param>
 public sealed record EntryResult(string Status, int RunsDone, TimeSpan Elapsed, string? Error)
 {
+    /// <summary>Whose side the last failure is on ("Script problem", "App problem", "Setup"; see <see cref="StopTriage"/>), null when unknown.</summary>
+    public string? Blame { get; init; }
+
     public static EntryResult Queued { get; } = new("Queued", 0, TimeSpan.Zero, null);
 }
 

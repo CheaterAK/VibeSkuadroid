@@ -47,6 +47,13 @@
 
       <Border Classes="card">
         <StackPanel Spacing="4">
+          <TextBlock Classes="caption" Text="DEVICE" />
+          <ItemsControl ItemsSource="{Binding DeviceRows}" ItemTemplate="{StaticResource InfoRowTemplate}" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="4">
           <TextBlock Classes="caption" Text="FLASH GAPS" />
           <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding FlashGapsText}" />
           <ItemsControl ItemsSource="{Binding FlashGaps}">
