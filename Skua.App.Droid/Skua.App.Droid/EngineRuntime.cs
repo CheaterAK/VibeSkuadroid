@@ -177,6 +177,7 @@ internal static class EngineRuntime
             // behind never enter this process's heap; here they are only loaded from the cache.
             Precompiler = new ScriptPrecompiler(new Compiler.CompilerClient(application, 1), references.Identity,
                 () => ScriptPrecompiler.RefuseInProcessFor(Army.AndroidArmyPlatform.Read(application))),
+            MachineNameFile = Path.Combine(paths.AppDataDir, DroidScriptCompat.MachineNameFileName),
         };
 
         HeadlessBotEngine engine = new(new HeadlessEngineOptions

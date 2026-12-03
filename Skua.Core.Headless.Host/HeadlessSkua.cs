@@ -38,6 +38,12 @@ public sealed class HeadlessSkuaOptions
     /// <summary>Default usings of scripts. Default: the desktop set.</summary>
     public IScriptNamespaceProvider? ScriptNamespaces { get; set; }
 
+    /// <summary>
+    /// Rewrites scripts at compile time (Skua's <see cref="IScriptCompileRewriter"/>; for example redirects of Windows-only
+    /// calls to shims). Its identity is part of the compiled-script cache keys. Null: scripts compile as written.
+    /// </summary>
+    public IScriptCompileRewriter? ScriptRewriter { get; set; }
+
     /// <summary>How message boxes and questions are answered.</summary>
     public HeadlessDialogPolicy Dialogs { get; set; } = new();
 
@@ -96,6 +102,8 @@ public static class HeadlessSkuaServiceCollectionExtensions
         services.AddTransient(Skua.Core.AppStartup.Services.CreateCompiler);
         services.AddSingleton<IScriptReferenceProvider>(options.ScriptReferences ?? HeadlessReferences.Default);
         services.AddSingleton<IScriptNamespaceProvider>(options.ScriptNamespaces ?? ScriptNamespaceProvider.Desktop);
+        if (options.ScriptRewriter is not null)
+            services.AddSingleton(options.ScriptRewriter);
 
         // Skua's scriptable objects (Skua.App.Avalonia AppStartup.Services.AddScriptableObjects).
         services.AddSingleton<IScriptInterface, ScriptInterface>();

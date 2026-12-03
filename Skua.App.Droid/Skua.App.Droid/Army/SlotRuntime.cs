@@ -93,6 +93,8 @@ internal static class SlotRuntime
             // This slot's own compiler process (":compilerN", this slot's HOME and cache); one compile at a time app-wide.
             Precompiler = new ScriptPrecompiler(new Compiler.CompilerClient(application, Slot), references.Identity,
                 () => ScriptPrecompiler.RefuseInProcessFor(AndroidArmyPlatform.Read(application))),
+            // One machine name per device (the main process's file): CoreArmyLite's room number is the same in every slot.
+            MachineNameFile = Path.Combine(layout.Main.AppDataDir, DroidScriptCompat.MachineNameFileName),
         };
         HeadlessBotEngine engine = new(new HeadlessEngineOptions
         {

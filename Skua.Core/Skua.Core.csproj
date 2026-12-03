@@ -41,6 +41,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The compiled-script cache key formula (ScriptManager.ComputeCacheHash) is checked by the Android app's tests. -->
+    <InternalsVisibleTo Include="Skua.App.Droid.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Skua.Core.Interfaces\Skua.Core.Interfaces.csproj" />
     <ProjectReference Include="..\Skua.Core.Models\Skua.Core.Models.csproj" />
     <ProjectReference Include="..\Skua.Core.Utils\Skua.Core.Utils.csproj" />
