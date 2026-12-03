@@ -105,7 +105,10 @@ foreground or background, script state, connection, RSS, and the collector (`Cor
 heap, committed, the allocation rate since the previous heartbeat (MB/s: the garbage that drives the collector),
 minor/major collections, and the longest stall since the previous heartbeat plus the last stall over 100 ms (with
 whether a nursery or major collection ran in it); heartbeats add PSS split into anonymous memory and file pages, and
-what is swapped out (`/proc/self/smaps_rollup`). Mono reports no pause times, so a probe thread sleeps
+what is swapped out (`/proc/self/smaps_rollup`), and the phone's heat and battery (`Diagnostics/AndroidThermalSource.cs`:
+PowerManager's thermal status, API 29+; thermal headroom forecast 10 s ahead, API 30+, read at most every 10 s;
+battery temperature, level and charging from the sticky `ACTION_BATTERY_CHANGED`; e.g. `thermal MODERATE, headroom
+0.82, battery 38.5 C 72% charging`, also in the startup marker as `thermal=`). Mono reports no pause times, so a probe thread sleeps
 50 ms in a loop and measures its oversleep: a stop-the-world collection stops it too. It goes to the events log, to
 the startup marker and (Android 11+) to the process state summary Android returns with that process's exit record (the
 GC part only to the log and the marker: the summary is limited to 127 bytes), so the report says what the app was
@@ -700,6 +703,8 @@ Settings tab shows the hub and the app is in the foreground.
   longest stall since the last heartbeat and the last one over 0.1 s, with the collection that ran in it), loaded
   script assemblies, thread pool, the watchdog's threshold, mode and current verdict. The memory line on the Dashboard
   shows the managed heap next to the RSS ("725 MB (heap 150)").
+* **Device**: thermal status (SEVERE and above: Android throttles the CPU), thermal headroom, battery temperature,
+  level and charging, and whether the cool-down holds the queue.
 * **Flash gaps**: `HeadlessFlashUtil`'s gap log (Missing / Impossible / Approximated, name and argument shape, count,
   what was answered instead), most frequent first.
 * **Process exits**: the exits Android reported (the `previous exit (...)` lines the crash reporting writes to the
@@ -725,6 +730,17 @@ live in the connection, not in the script). A script that never calls Sleep or W
 Stop works while paused (Skua cancels the wait). If the connection drops while paused, Skua's relogin restarts the
 script unpaused, as on the desktop. The notification's Pause/Resume action is an explicit, immutable PendingIntent
 to the engine service, which is not exported.
+
+## Cool-down (Settings > Background)
+
+Optional, **off by default** (`Core/Diagnostics/Thermal.cs`, `ThermalGuard`, read every 20 s): *Hold the script queue
+when the phone gets hot* at a chosen Android thermal status (MODERATE, **SEVERE** by default, CRITICAL, EMERGENCY).
+At that level the queue waits before its next run (`ScriptScheduler.SetHold`: "Holding before X: the phone is hot
+(...)"); a run in progress goes on, nothing is stopped. With *Also pause the running script* the running script is
+paused with Skua's pause as well. When the phone cools to MODERATE (or one level below the chosen one, if that is
+lower) the queue continues and a script the cool-down paused resumes. Each change is logged and shown in the
+Notification Center and as a system notice ("Cooling down" / "Cooled down"). The status needs Android 10+; on older
+phones only the battery is shown and the cool-down never triggers.
 
 ## Script queue
 

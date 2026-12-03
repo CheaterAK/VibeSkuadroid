@@ -54,6 +54,10 @@ public sealed partial class DiagnosticsViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private IReadOnlyList<InfoRow> _runtimeRows = [];
 
+    /// <summary>Heat and battery.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<InfoRow> _deviceRows = [];
+
     [ObservableProperty]
     private IReadOnlyList<FlashGapRow> _flashGaps = [];
 
@@ -164,7 +168,9 @@ public sealed partial class DiagnosticsViewModel : ObservableObject, IDisposable
             // Skua's helpers read the game; a failed read only leaves the section empty.
         }
         Interlocked.Increment(ref Refreshes);
-        return new DiagnosticsReading(now, snapshot, connection, rate, memory, engine.GetFlashGaps(), exits, store.HasPendingReport, runtime);
+        ThermalGuard? thermal = _services.Thermal;
+        return new DiagnosticsReading(now, snapshot, connection, rate, memory, engine.GetFlashGaps(), exits, store.HasPendingReport, runtime,
+            thermal?.Peek(), thermal?.Holding ?? false);
     }
 
     private static string VerdictText(Memory.MemoryVerdict verdict) => verdict switch
@@ -183,6 +189,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject, IDisposable
         EngineRows = DiagnosticsReport.EngineRows(r.Engine, _host.Engine.PacketCaptureEnabled, InterceptionText());
         ConnectionRows = DiagnosticsReport.ConnectionRows(r.Connection, r.Rate, r.At);
         MemoryRows = DiagnosticsReport.MemoryRows(r.Memory);
+        DeviceRows = DiagnosticsReport.DeviceRows(r.Thermal, r.ThermalHolding);
         RuntimeRows = DiagnosticsReport.RuntimeRows(r.Runtime);
         if (r.FlashGaps is null)
         {

@@ -35,6 +35,9 @@ public sealed record AppServices(
     /// </summary>
     public ScriptTrustGate? ScriptTrust { get; init; }
 
+    /// <summary>The phone's heat and battery and the optional cool-down; null where nothing is known (desktop preview, tests).</summary>
+    public Diagnostics.ThermalGuard? Thermal { get; init; }
+
     /// <summary>Reads the device's memory for the Army page (Android's ActivityManager.MemoryInfo).</summary>
     public Func<Army.DeviceMemory>? DeviceMemory { get; init; }
 }

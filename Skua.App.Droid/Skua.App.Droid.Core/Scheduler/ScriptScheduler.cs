@@ -473,6 +473,32 @@ public sealed class ScriptScheduler : IDisposable
     /// <summary>Stops the queue and its script. The position is kept (Continue resumes there).</summary>
     public Task StopAsync() => StopCoreAsync("Stopped.", stopScript: true);
 
+    private volatile string? _hold;
+
+    /// <summary>Why the queue holds before its next run (the thermal cool-down), or null.</summary>
+    public string? HoldReason => _hold;
+
+    /// <summary>
+    /// Holds the queue before its next run (a run in progress goes on) while <paramref name="reason"/> is set; null
+    /// releases it. Used by the thermal cool-down.
+    /// </summary>
+    public void SetHold(string? reason)
+    {
+        string? before = _hold;
+        _hold = string.IsNullOrWhiteSpace(reason) ? null : reason;
+        if (before != _hold && IsRunning)
+            Log(EngineLogLevel.Info, _hold is null ? "Queue: continuing (no longer held)." : $"Queue: holding before the next run: {_hold}.");
+    }
+
+    private async Task WaitWhileHeldAsync(QueueEntry entry, CancellationToken ct)
+    {
+        while (_hold is string reason)
+        {
+            SetPhase(QueuePhase.Waiting, $"Holding before {entry.Name}: {reason}.");
+            await Task.Delay(_options.PollInterval, _time, ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// The game view takes the account (one session per account): stops the queue and its script, keeping the position;
     /// the interrupted run is not counted and runs again on <see cref="ContinueAfterGameView"/>. True when it was running.
@@ -626,6 +652,7 @@ public sealed class ScriptScheduler : IDisposable
                 }
 
                 await WaitOnlineAsync(entry, ct).ConfigureAwait(false);
+                await WaitWhileHeldAsync(entry, ct).ConfigureAwait(false);
 
                 if (_runsThisStart > 0 && RestartBetweenRuns is Func<string, bool> restart
                     && restart($"memory over the threshold before queue entry {s.Index + 1} ({entry.Name})"))

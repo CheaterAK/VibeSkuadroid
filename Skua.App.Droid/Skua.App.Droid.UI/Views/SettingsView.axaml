@@ -56,6 +56,14 @@
             <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{Binding BatteryExempt}" />
           </Grid>
           <Button Classes="small" HorizontalAlignment="Left" Content="Battery optimisation" Command="{Binding RequestBatteryExemptionCommand}" />
+          <StackPanel Spacing="6" IsVisible="{Binding HasThermal}">
+            <CheckBox IsChecked="{Binding ThermalPause}" Content="Hold the script queue when the phone gets hot" />
+            <ComboBox ItemsSource="{Binding ThermalLevels}" SelectedIndex="{Binding ThermalLevelIndex}" IsEnabled="{Binding ThermalPause}" HorizontalAlignment="Stretch" />
+            <CheckBox IsChecked="{Binding ThermalPauseScript}" IsEnabled="{Binding ThermalPause}" Content="Also pause the running script (resumed when it cools)" />
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="At this Android thermal status the queue waits before its next run; it continues at MODERATE or cooler. Off by default." />
+            <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding ThermalText}" />
+          </StackPanel>
         </StackPanel>
       </Border>
 

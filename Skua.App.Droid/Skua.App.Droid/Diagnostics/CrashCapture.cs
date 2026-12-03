@@ -46,6 +46,9 @@ internal static class CrashCapture
     /// </summary>
     public static Func<(string? Script, string? Connection)>? EngineState { get; set; }
 
+    /// <summary>The phone's heat and battery for heartbeats ("thermal MODERATE, headroom 0.82, battery 38.5 C 72% charging"). Cheap, thread-safe.</summary>
+    public static Func<string?>? Thermal { get; set; }
+
     /// <summary>The diagnostics files, once a Context was available.</summary>
     public static DiagnosticsStore? Store => s_store;
 
@@ -301,7 +304,16 @@ internal static class CrashCapture
         catch (Exception)
         {
         }
-        return new ProcessActivity(ui ?? previous.Ui, script, connection, evt, DateTimeOffset.UtcNow, planned ?? previous.Planned, ReadRssMb(), gc);
+        string? thermal = previous.Thermal;
+        try
+        {
+            if (evt == "heartbeat" && Thermal is { } read)
+                thermal = read();
+        }
+        catch (Exception)
+        {
+        }
+        return new ProcessActivity(ui ?? previous.Ui, script, connection, evt, DateTimeOffset.UtcNow, planned ?? previous.Planned, ReadRssMb(), gc, thermal);
     }
 
     /// <summary>ActivityManager.setProcessStateSummary (API 30+), only when the meaningful part changed (it is a binder call).</summary>

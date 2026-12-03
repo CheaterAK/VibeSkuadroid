@@ -54,7 +54,9 @@ public sealed record DiagnosticsReading(
     IReadOnlyList<FlashGapRow>? FlashGaps,
     IReadOnlyList<ExitRow> Exits,
     bool PendingCrashReport,
-    RuntimeReading? Runtime);
+    RuntimeReading? Runtime,
+    ThermalSample? Thermal = null,
+    bool ThermalHolding = false);
 
 /// <summary>Packets per minute over the sampled window.</summary>
 public sealed record PacketRate(double InPerMinute, double OutPerMinute, TimeSpan Window);
@@ -281,6 +283,21 @@ public static partial class DiagnosticsReport
         return text;
     }
 
+    /// <summary>The device section: heat and battery (and whether the cool-down holds the queue).</summary>
+    public static IReadOnlyList<InfoRow> DeviceRows(ThermalSample? t, bool holding)
+    {
+        if (t is null)
+            return [new("Thermal", "not available here")];
+        return
+        [
+            new("Thermal status", t.Status is ThermalLevel s ? s.ToString().ToUpperInvariant() + (s >= ThermalLevel.Severe ? " (Android throttles the CPU)" : string.Empty) : "n/a (Android 10+)"),
+            new("Thermal headroom", t.Headroom is float h && !float.IsNaN(h) ? string.Create(CultureInfo.InvariantCulture, $"{h:0.00} (1.00 = throttling starts; forecast for 10 s)") : "n/a (Android 11+)"),
+            new("Battery", t.BatteryCelsius is null && t.BatteryPercent is null ? "n/a"
+                : string.Create(CultureInfo.InvariantCulture, $"{(t.BatteryCelsius is double c ? $"{c:0.0} C" : "? C")}, {(t.BatteryPercent is int p ? $"{p}%" : "?%")}{(t.Charging is bool ch ? ch ? ", charging" : ", on battery" : string.Empty)}")),
+            new("Cool-down", holding ? "holding the script queue until the phone cools" : "not holding"),
+        ];
+    }
+
     /// <summary>The runtime helpers section.</summary>
     public static IReadOnlyList<InfoRow> RuntimeRows(RuntimeReading? r)
     {
@@ -322,6 +339,7 @@ public static partial class DiagnosticsReport
         Section(sb, "Engine", EngineRows(r.Engine, packetCapture, interception));
         Section(sb, "Connection", ConnectionRows(r.Connection, r.Rate, r.At));
         Section(sb, "Memory", MemoryRows(r.Memory));
+        Section(sb, "Device", DeviceRows(r.Thermal, r.ThermalHolding));
         Section(sb, "Runtime helpers", RuntimeRows(r.Runtime));
         if (r.Engine.Script.Verdict is { } stop)
         {

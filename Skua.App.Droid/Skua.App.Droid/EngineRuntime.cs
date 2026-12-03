@@ -155,7 +155,8 @@ internal static class EngineRuntime
 
     /// <summary>What a successful composition produced; published as one object once everything is in place.</summary>
     private sealed record Composition(EngineHost Host, AndroidPlatformServices Platform, ScriptLibrary Library, NotificationHub Notifications,
-        Skua.App.Droid.Core.GameView.GameViewSwitch GameView, Skua.App.Droid.Core.Army.ArmyCoordinator Army, ScriptTrustGate Trust);
+        Skua.App.Droid.Core.GameView.GameViewSwitch GameView, Skua.App.Droid.Core.Army.ArmyCoordinator Army, ScriptTrustGate Trust,
+        Skua.App.Droid.Core.Diagnostics.ThermalGuard Thermal);
 
     /// <summary>The expensive part, on the background thread.</summary>
     private static Composition Compose()
@@ -225,6 +226,16 @@ internal static class EngineRuntime
         engine.SnapshotChanged += (_, snapshot) => EngineService.EnsureRunningFor(application, snapshot);
         // Heartbeats record the script and connection state (read from the immutable snapshot; no subscription).
         CrashCapture.EngineState = () => (engine.Snapshot.Script.IsPaused ? "Paused" : engine.Snapshot.Script.State.ToString(), engine.Snapshot.Connection.ToString());
+        // Heat and battery: in every heartbeat line, on the Diagnostics page, and the optional cool-down of the queue.
+        AndroidThermalSource thermalSource = new(application);
+        CrashCapture.Thermal = () => thermalSource.Read().Describe();
+        Skua.App.Droid.Core.Diagnostics.ThermalGuard thermal = new(thermalSource, host, (title, text) =>
+        {
+            CrashCapture.Info($"{title}: {text}");
+            notifications.History.Add(new NotificationEntry(DateTimeOffset.UtcNow, NotificationKind.Warning, text));
+            EngineService.PostThermalNotice(application, title, text);
+        });
+        thermal.Start();
         // The army: light sessions in this process, full slots 1 (this engine) and 2..6 (their own processes).
         Skua.App.Droid.Core.Army.LoginStagger stagger = new();
         Skua.App.Droid.Core.Army.ArmyCoordinator army = new(
@@ -241,7 +252,7 @@ internal static class EngineRuntime
         // slot 1 (this engine) only; light army accounts have no Skua engine to hand over.
         Skua.App.Droid.Core.GameView.GameViewSwitch gameView = new(host, new global::Skua.App.Droid.GameView.AndroidGameViewLauncher(application));
         CrashCapture.Info($"Engine ready. Script references: {references.Files.Count} images{(references.IsComplete ? string.Empty : " (incomplete)")}.");
-        return new Composition(host, platform, library, notifications, gameView, army, trust);
+        return new Composition(host, platform, library, notifications, gameView, army, trust, thermal);
     }
 
     /// <summary>
@@ -302,6 +313,7 @@ internal static class EngineRuntime
             Paths)
         {
             ScriptTrust = composition.Trust,
+            Thermal = composition.Thermal,
             Notifications = composition.Notifications,
             GameView = composition.GameView,
             Army = composition.Army,

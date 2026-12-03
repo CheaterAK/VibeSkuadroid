@@ -177,6 +177,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         AutoRestartOnMemory = s.AutoRestartOnMemory;
         MemoryThresholdMb = s.MemoryThresholdMb;
         WifiLock = s.WifiLockWhileScriptRuns;
+        ThermalPause = s.ThermalPause;
+        ThermalLevelIndex = Math.Clamp(s.ThermalPauseLevel, 2, 5) - 2;
+        ThermalPauseScript = s.ThermalPauseScript;
         ClientVersion = s.ClientVersion ?? string.Empty;
         HasRememberedPassword = _host.RememberedAccount is not null; // metadata only, nothing decrypted
         _loading = false;
@@ -303,6 +306,37 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         });
     }
 
+    // ------------------------------------------------------------------ cool-down
+
+    /// <summary>The cool-down exists here (Android).</summary>
+    public bool HasThermal => _services.Thermal is not null;
+
+    /// <summary>The levels offered for the cool-down (index 0 = MODERATE).</summary>
+    public IReadOnlyList<string> ThermalLevels { get; } = ["MODERATE", "SEVERE (throttling starts)", "CRITICAL", "EMERGENCY"];
+
+    [ObservableProperty]
+    private bool _thermalPause;
+
+    [ObservableProperty]
+    private int _thermalLevelIndex = 1;
+
+    [ObservableProperty]
+    private bool _thermalPauseScript;
+
+    /// <summary>The heat and battery now.</summary>
+    [ObservableProperty]
+    private string _thermalText = string.Empty;
+
+    partial void OnThermalPauseChanged(bool value) => Save(s => s with { ThermalPause = value });
+
+    partial void OnThermalLevelIndexChanged(int value)
+    {
+        if (value >= 0)
+            Save(s => s with { ThermalPauseLevel = value + 2 });
+    }
+
+    partial void OnThermalPauseScriptChanged(bool value) => Save(s => s with { ThermalPauseScript = value });
+
     [RelayCommand]
     private void ForgetPassword()
     {
@@ -331,6 +365,11 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
 
     public void RefreshPlatformState()
     {
+        if (_services.Thermal is { } thermal)
+        {
+            Diagnostics.ThermalSample? last = thermal.Last;
+            ThermalText = last is null ? string.Empty : "Now: " + last.Describe() + (thermal.Holding ? " (the queue is held)" : string.Empty);
+        }
         NotificationsAllowed = _host.Platform.NotificationsAllowed;
         BatteryExempt = _host.Platform.IgnoringBatteryOptimizations;
     }
