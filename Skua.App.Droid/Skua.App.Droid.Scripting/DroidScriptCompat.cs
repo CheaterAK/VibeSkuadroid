@@ -16,9 +16,14 @@ namespace Skua.App.Droid.Scripting;
 /// <c>notepad</c>, <c>cmd</c>, <c>msiexec</c>) is logged and skipped (null), instead of a Win32Exception.</item>
 /// <item><c>Environment.MachineName</c>: a stable random name per device ("localhost" on every Android phone otherwise, so
 /// CoreArmyLite's room number would be shared by every phone's army in the same hour).</item>
-/// <item><c>File.WriteAll*</c>: atomic (temporary file and rename) under Skua's options folder, where army scripts
-/// write the files other clients poll.</item>
+/// <item><c>File.WriteAll*</c>: atomic (temporary file and rename) under the army sync folders (Skua's options folder
+/// and <c>%AppData%\Skua</c>), where army scripts write the files other clients poll.</item>
+/// <item><c>File.AppendAll*</c> / <c>File.AppendText</c>: the whole content in one write under a cross-process lock
+/// (.NET for Unix appends at the end offset seen at open, so clients appending at once overwrite each other's lines;
+/// CoreArmyLite's army log).</item>
 /// </list>
+/// Not covered (constructors are not redirected): <c>new FileStream(path, FileMode.Append)</c> and
+/// <c>new StreamWriter(path, append: true)</c>.
 /// Not redirected on purpose: <c>OperatingSystem.IsWindows*</c> / <c>RuntimeInformation</c>. The only script gate on
 /// them (CoreBots' updater, auqw/Scripts) must stay "not Windows": answering Windows there would download and start an
 /// .msi; CoreBots skips it for the reported version 1.8.5.0.
@@ -36,6 +41,9 @@ public static class DroidScriptCompat
     /// <summary>The rewriter both script sessions of an engine register (HeadlessSkuaOptions.ScriptRewriter).</summary>
     public static ScriptMemberRedirector Rewriter { get; } = new(Redirects);
 
+    /// <summary>The desktop's <c>%AppData%\Skua</c> (CoreUltra's <c>.sync</c> files): ApplicationData/Skua.</summary>
+    public static string LegacySkuaDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Skua");
+
     /// <summary>File holding the device's machine name, in the main process's files (shared by every army slot).</summary>
     public const string MachineNameFileName = "machine-name.txt";
 
@@ -47,7 +55,8 @@ public static class DroidScriptCompat
     {
         string? name = machineNameFile is null ? null : LoadMachineName(machineNameFile);
         ScriptCompatHost.MachineName = name is null ? null : () => name;
-        ScriptCompatHost.AtomicWriteRoots = [ClientFileSources.SkuaOptionsDIR];
+        // The army sync folders (shared by every full slot, see ArmySyncFolders): Skua's options and %AppData%\Skua.
+        ScriptCompatHost.AtomicWriteRoots = [ClientFileSources.SkuaOptionsDIR, LegacySkuaDir];
         ScriptCompatHost.Log = log;
     }
 

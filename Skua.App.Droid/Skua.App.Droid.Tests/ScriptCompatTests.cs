@@ -358,6 +358,7 @@ public sealed class ScriptCompatTests : IDisposable
 
         DroidScriptCompat.ConfigureRuntime(file, _logged.Add);
         Assert.Equal(names[0], CompatEnvironment.MachineName);
-        Assert.Equal(new[] { ClientFileSources.SkuaOptionsDIR }, ScriptCompatHost.AtomicWriteRoots);
+        Assert.Equal(new[] { ClientFileSources.SkuaOptionsDIR, DroidScriptCompat.LegacySkuaDir }, ScriptCompatHost.AtomicWriteRoots);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(ClientFileSources.SkuaDIR)!, "Skua"), DroidScriptCompat.LegacySkuaDir);
     }
 }
