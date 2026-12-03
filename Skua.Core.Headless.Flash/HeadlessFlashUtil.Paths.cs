@@ -62,8 +62,40 @@ public sealed partial class HeadlessFlashUtil
             ["userPreference"] = new JsonObject { ["data"] = new JsonObject { ["bDeathAd"] = true } },
             ["mcExtSWF"] = new JsonObject { ["numChildren"] = 0 },
             ["params"] = new JsonObject { ["sBG"] = string.Empty },
-            ["uoPref"] = new JsonObject { ["bParty"] = true, ["bDuel"] = true, ["bGoto"] = true, ["bFriend"] = true, ["bWhisper"] = true, ["bTT"] = true, ["bPet"] = true },
+            // The social preferences CoreBots reads (uoPref.<key>) before it sends "uopref" to turn one off, and again
+            // to turn it back on at the end; bGuild was missing (read as false: guild invites were never turned off).
+            ["uoPref"] = new JsonObject { ["bParty"] = true, ["bDuel"] = true, ["bGoto"] = true, ["bFriend"] = true, ["bGuild"] = true, ["bWhisper"] = true, ["bTT"] = true, ["bPet"] = true },
         };
+    }
+
+    /// <summary>
+    /// A <c>%xt%zm%cmd%&lt;room&gt;%uopref%&lt;key&gt;%&lt;true|false&gt;%</c> the client sent: the preference now reads
+    /// as sent (the game shows the change in <c>uoPref</c>). Without it a script that turned an option off reads it as
+    /// still on and never turns it back on (CoreBots' social options at the end of a script).
+    /// </summary>
+    private void NoteUoPref(string packet)
+    {
+        if (!packet.StartsWith("%xt%zm%cmd%", StringComparison.Ordinal))
+            return;
+        string[] parts = packet.Split('%');
+        // "", xt, zm, cmd, room, uopref, key, value, ""
+        if (parts.Length < 8 || !parts[5].Equals("uopref", StringComparison.OrdinalIgnoreCase) || parts[6].Length == 0)
+            return;
+        if (!bool.TryParse(parts[7], out bool value))
+            return;
+        lock (_treeGate)
+        {
+            if (_clientTree["uoPref"] is JsonObject prefs)
+                prefs[parts[6]] = value;
+        }
+    }
+
+    /// <summary>The game's <c>sFilePath</c> (the folder its files load from: maps are <c>sFilePath + "maps/" + file</c>).</summary>
+    private Lookup GameFilePath(string[] parts, bool recordGaps)
+    {
+        if (recordGaps)
+            Gaps.Record(FlashGapKind.Approximated, "path:sFilePath", null, "the game files folder on game.aq.com");
+        return Walk(Lookup.Of(JsonValue.Create(new Uri(Game.Session.Api.Options.BaseUri, "gamefiles/").ToString())), parts, 1);
     }
 
     private static string[] Split(string path) => path.Split('.');
@@ -85,6 +117,7 @@ public sealed partial class HeadlessFlashUtil
             "mcConnDetail" => Walk(Lookup.Of(ConnDetailNode()), parts, 1),
             "serialCmd" => Walk(Lookup.Of(new JsonObject { ["servers"] = Game.ServerListJson() }), parts, 1),
             "serialCmdMode" or "connectingServer" => Walk(Lookup.Of(JsonValue.Create(false)), parts, 1),
+            "sFilePath" => GameFilePath(parts, recordGaps),
             _ when s_displayRoots.Contains(parts[0]) => ResolveDisplay(parts, recordGaps, path),
             _ => Unmodelled(path, recordGaps),
         };
