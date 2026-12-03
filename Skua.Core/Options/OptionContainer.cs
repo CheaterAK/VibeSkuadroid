@@ -196,7 +196,20 @@ public class OptionContainer : ObservableObject, IOptionContainer
             linesToSave.AddRange(Options.Where(o => !o.Transient).Select(o => $"Options:{o.Name}={OptionValues.GetValueOrDefault(o, string.Empty)}"));
             foreach (KeyValuePair<string, List<IOption>> item in MultipleOptions)
                 linesToSave.AddRange(item.Value.Where(o => !o.Transient).Select(o => $"{item.Key}:{o.Name}={OptionValues.GetValueOrDefault(o, string.Empty)}"));
-            File.WriteAllLines(OptionsFile, linesToSave);
+            // Another client (another Skua process sharing the options folder) may read this file right now: write a
+            // temporary file and rename it over the profile, so a reader sees the old or the new profile, never half of
+            // one. Where the rename is refused (Windows: the file is open in another client), write it in place as before.
+            string temp = $"{OptionsFile}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllLines(temp, linesToSave);
+                File.Move(temp, OptionsFile, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                try { File.Delete(temp); } catch { }
+                File.WriteAllLines(OptionsFile, linesToSave);
+            }
         }
         catch { }
     }
