@@ -41,6 +41,30 @@ public class Compiler : CSharpScriptExecution
     /// <summary>Roslyn compilations emitted by this process so far (a cache hit emits none).</summary>
     public static long Compilations => Interlocked.Read(ref _compilations);
 
+    /// <summary>
+    /// Rewrites each tree before it is emitted (null: compiled as written). Set from the host's registered
+    /// <see cref="Scripts.IScriptCompileRewriter"/> (see AppStartup.Services.CreateCompiler).
+    /// </summary>
+    public Scripts.IScriptCompileRewriter? Rewriter { get; set; }
+
+    private CSharpCompilation ApplyRewriter(CSharpCompilation compilation, SyntaxTree tree)
+    {
+        if (Rewriter is null)
+            return compilation;
+        SyntaxTree rewritten;
+        try
+        {
+            rewritten = Rewriter.Rewrite(compilation, tree);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // A rewriter bug must not stop scripts from compiling: compile the source as written.
+            System.Diagnostics.Trace.WriteLine($"Script rewriter failed ({e.GetType().Name}: {e.Message}); compiling unchanged.");
+            return compilation;
+        }
+        return ReferenceEquals(rewritten, tree) ? compilation : compilation.ReplaceSyntaxTree(tree, rewritten);
+    }
+
     public static bool FastVerifyAssembly(string path)
     {
         if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -211,6 +235,7 @@ public class Compiler : CSharpScriptExecution
             .WithOptions(_compilationOptions)
             .WithReferences(References)
             .AddSyntaxTrees(tree);
+        compilation = ApplyRewriter(compilation, tree);
 
         if (SaveGeneratedCode)
             GeneratedClassCode = sourceWithNamespaces;
@@ -477,6 +502,7 @@ public class Compiler : CSharpScriptExecution
             .WithOptions(_compilationOptions)
             .WithReferences(References)
             .AddSyntaxTrees(tree);
+        compilation = ApplyRewriter(compilation, tree);
 
         if (SaveGeneratedCode)
             GeneratedClassCode = source;

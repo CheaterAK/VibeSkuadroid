@@ -116,6 +116,12 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
     // Inside StartAsync (its own failure handling reports a refused start); outside, a refusal came from Skua's own restart.
     private int _starting;
 
+    /// <summary>
+    /// The device's machine name file (<see cref="DroidScriptCompat.MachineNameFileName"/> in the main process's files,
+    /// the same for every army slot) behind scripts' <c>Environment.MachineName</c>. Null: the system's name.
+    /// </summary>
+    public string? MachineNameFile { get; set; }
+
     /// <summary>Roslyn compilations this process emitted for the engine's compiles (0 while the compiler process does them).</summary>
     public long InProcessCompilations => Interlocked.Read(ref _inProcessCompilations);
 
@@ -216,10 +222,13 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
     {
         if (_skua is not null)
             return _skua.Game.Session;
+        // The shims compile-time redirects lead to (DroidScriptCompat); their messages go to Skua's script log.
+        DroidScriptCompat.ConfigureRuntime(MachineNameFile, log: null);
         HeadlessSkuaOptions options = new()
         {
             ScriptReferences = _references?.Provider,
             ScriptNamespaces = ScriptReferenceSet.Namespaces,
+            ScriptRewriter = DroidScriptCompat.Rewriter,
             ApplicationVersionOverride = ReportedSkuaVersion,
             Dialogs = Dialogs,
             Log = Forward,

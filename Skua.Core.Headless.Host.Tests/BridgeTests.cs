@@ -198,4 +198,34 @@ public sealed class BridgeTests : IAsyncLifetime
         // Every Externalizer callback is known to the bridge.
         Assert.Equal(89, _flash.Callbacks.Count);   // Externalizer.as registers 89
     }
+
+    /// <summary>
+    /// Gaps the community script audit found in CoreBots and a developer tool (ScriptAuditTests): CoreBots reads
+    /// <c>uoPref.&lt;key&gt;</c> for bGoto, bParty, bFriend, bDuel, bGuild and bWhisper, sends "uopref" to turn each
+    /// off while a script runs, and reads them again to turn them back on at the end.
+    /// </summary>
+    [Fact]
+    public async Task SocialPreferencesAndTheGameFilesFolder()
+    {
+        await LogIn();
+        foreach (string key in new[] { "bGoto", "bParty", "bFriend", "bDuel", "bGuild", "bWhisper" })
+            Assert.True(F.GetGameObject<bool>($"uoPref.{key}"), key);   // bGuild was undefined (read as false: never turned off)
+        Assert.DoesNotContain(_flash.Gaps.Snapshot(), g => g.Name.StartsWith("path:uoPref", StringComparison.Ordinal));
+
+        // CoreBots' packets: the preference reads as sent, so its clean-up sees them off and turns them back on.
+        _game.SendRaw("%xt%zm%cmd%1%uopref%bGuild%false%");
+        _game.SendRaw("%xt%zm%cmd%1%uopref%bParty%false%");
+        Assert.True(await FakeWorld.Until(() => !F.GetGameObject<bool>("uoPref.bGuild") && !F.GetGameObject<bool>("uoPref.bParty")));
+        Assert.True(F.GetGameObject<bool>("uoPref.bWhisper"));
+        _game.SendRaw("%xt%zm%cmd%1%uopref%bGuild%true%");
+        Assert.True(await FakeWorld.Until(() => F.GetGameObject<bool>("uoPref.bGuild")));
+        _game.SendRaw("%xt%zm%cmd%1%uopref%bGuild%maybe%");   // not a boolean: ignored
+        Assert.True(F.GetGameObject<bool>("uoPref.bGuild"));
+
+        // Game.sFilePath: where the game's files load from (maps are sFilePath + "maps/" + file).
+        string? files = F.GetGameObject<string>("sFilePath");
+        Assert.NotNull(files);
+        Assert.EndsWith("/gamefiles/", files);
+        Assert.Contains(_flash.Gaps.Snapshot(), g => g.Name == "path:sFilePath" && g.Kind == FlashGapKind.Approximated);
+    }
 }

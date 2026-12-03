@@ -596,7 +596,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         }
 
         using IDiagnosticActivity includeActivity = _diagnostics.BeginActivity("Script", "CompileIncludes", scriptCorrelationId);
-        List<string> compiledIncludes = CompileIncludedFiles(references, loadContext, sourceCache);
+        // The host's compile-time rewrite rules are part of every cache key (none registered: the keys are unchanged).
+        byte[]? rewriterSalt = RewriterSalt(Ioc.Default.GetService<IScriptCompileRewriter>());
+        List<string> compiledIncludes = CompileIncludedFiles(references, loadContext, sourceCache, rewriterSalt);
 
         references.UnionWith(compiledIncludes);
 
@@ -604,7 +606,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         _includedFilesLock.EnterReadLock();
         try
         {
-            cacheHash = ComputeCacheHash(final, new List<string>(_includedFiles));
+            cacheHash = ComputeCacheHash(final, new List<string>(_includedFiles), rewriterSalt);
         }
         finally
         {
@@ -894,13 +896,20 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         }
     }
 
-    private static int ComputeCacheHash(string source, List<string> includedFiles)
+    /// <summary>What a compile-time rewriter adds to the cache keys: null without one (keys as they always were).</summary>
+    internal static byte[]? RewriterSalt(IScriptCompileRewriter? rewriter) =>
+        rewriter is null ? null : Encoding.UTF8.GetBytes("\0rewriter:" + rewriter.Identity);
+
+    /// <summary>The compiled-script cache key of a script (the include keys are computed in CompileIncludedFiles).</summary>
+    internal static int ComputeCacheHash(string source, List<string> includedFiles, byte[]? rewriterSalt = null)
     {
         using SHA256 sha256 = SHA256.Create();
         byte[] sourceBytes = Encoding.UTF8.GetBytes(source);
         byte[] sourceHash = sha256.ComputeHash(sourceBytes);
         using MemoryStream ms = new();
         ms.Write(sourceHash, 0, sourceHash.Length);
+        if (rewriterSalt is not null)
+            ms.Write(rewriterSalt, 0, rewriterSalt.Length);
 
         foreach (string file in includedFiles.OrderBy(f => f))
         {
@@ -934,7 +943,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         }
     }
 
-    private List<string> CompileIncludedFiles(HashSet<string> references, ScriptLoadContext loadContext, ConcurrentDictionary<string, string> sourceCache)
+    private List<string> CompileIncludedFiles(HashSet<string> references, ScriptLoadContext loadContext, ConcurrentDictionary<string, string> sourceCache, byte[]? rewriterSalt)
     {
         ConcurrentDictionary<string, string> compiledPaths = new();
         ConcurrentDictionary<string, bool> compilationCompleted = new();
@@ -1068,6 +1077,8 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             {
                 string src = sourceCache.TryGetValue(file, out string? cached) ? cached : File.ReadAllText(file);
                 byte[] srcBytes = Encoding.UTF8.GetBytes(src);
+                if (rewriterSalt is not null)
+                    srcBytes = [.. srcBytes, .. rewriterSalt];
                 if (dependencyGraph.TryGetValue(file, out List<string>? fileDeps) && fileDeps.Count > 0)
                 {
                     using MemoryStream ms = new();

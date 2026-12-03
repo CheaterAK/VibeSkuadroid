@@ -114,6 +114,7 @@ public sealed partial class HeadlessFlashUtil : IFlashUtil
 
     private void OnPacketWritten(object? sender, PacketSentEventArgs e)
     {
+        NoteUoPref(e.Text);
         // Main.as packetReceived: "[Sending - STR]: %xt%zm%..." becomes "packet". SmartFox XML (the login) is never reported.
         if (e.Text.StartsWith("%xt%zm%", StringComparison.Ordinal))
             Raise("packet", e.Text.Trim());

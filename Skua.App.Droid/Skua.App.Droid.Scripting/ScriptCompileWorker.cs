@@ -110,6 +110,7 @@ public sealed class ScriptCompileWorker : IAsyncDisposable
         {
             ScriptReferences = _references.Provider,
             ScriptNamespaces = ScriptReferenceSet.Namespaces,
+            ScriptRewriter = DroidScriptCompat.Rewriter,   // same rules (and so cache keys) as the engine's session
             ApplicationVersionOverride = SkuaScriptHostAdapter.ReportedSkuaVersion,
         };
         _configure?.Invoke(options);

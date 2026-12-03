@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -105,9 +106,139 @@ public static class JsonUtil
         return AsLongOrNull(node) == id;
     }
 
-    /// <summary>Compact JSON text for a node (null becomes <c>null</c>).</summary>
+    /// <summary>
+    /// Compact JSON text for a node (null becomes <c>null</c>) exactly as the game's AS3 <c>JSON.stringify</c> writes it:
+    /// strings escape only <c>"</c>, <c>\</c> and control characters (<c>\b \f \n \r \t</c>, others <c>\u00xx</c>),
+    /// leaving <c>&amp; ' &lt; &gt; +</c> and non-ASCII as they are (System.Text.Json's default writer escapes those);
+    /// numbers as AS3's Number to string (<c>5</c>, not <c>5.0</c>; <c>1e+21</c>).
+    /// </summary>
     public static string ToJson(JsonNode? node)
     {
-        return node is null ? "null" : node.ToJsonString();
+        StringBuilder sb = new();
+        WriteAs3(sb, node);
+        return sb.ToString();
+    }
+
+    private static void WriteAs3(StringBuilder sb, JsonNode? node)
+    {
+        switch (node)
+        {
+            case null:
+                sb.Append("null");
+                return;
+            case JsonObject o:
+                sb.Append('{');
+                bool first = true;
+                foreach (KeyValuePair<string, JsonNode?> pair in o)
+                {
+                    if (!first)
+                        sb.Append(',');
+                    first = false;
+                    Quote(sb, pair.Key);
+                    sb.Append(':');
+                    WriteAs3(sb, pair.Value);
+                }
+                sb.Append('}');
+                return;
+            case JsonArray a:
+                sb.Append('[');
+                for (int i = 0; i < a.Count; i++)
+                {
+                    if (i > 0)
+                        sb.Append(',');
+                    WriteAs3(sb, a[i]);
+                }
+                sb.Append(']');
+                return;
+            case JsonValue v:
+                switch (v.GetValueKind())
+                {
+                    case JsonValueKind.String:
+                        Quote(sb, v.GetValue<string>());
+                        return;
+                    case JsonValueKind.Number:
+                        sb.Append(As3Number(v.ToJsonString()));
+                        return;
+                    case JsonValueKind.True:
+                        sb.Append("true");
+                        return;
+                    case JsonValueKind.False:
+                        sb.Append("false");
+                        return;
+                    default:
+                        sb.Append("null");
+                        return;
+                }
+        }
+    }
+
+    // ES5 Quote(), which AVM2's JSON.stringify follows.
+    private static void Quote(StringBuilder sb, string s)
+    {
+        sb.Append('"');
+        int start = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c >= 0x20 && c != '"' && c != '\\')
+                continue;
+            sb.Append(s, start, i - start);
+            start = i + 1;
+            switch (c)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default: sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture)); break;
+            }
+        }
+        sb.Append(s, start, s.Length - start);
+        sb.Append('"');
+    }
+
+    /// <summary>A JSON number's text as AS3 writes the Number it parses to (ECMAScript Number::toString).</summary>
+    internal static string As3Number(string json)
+    {
+        bool plainInteger = json.Length > 0 && json.Length < 16 && json.AsSpan(json[0] == '-' ? 1 : 0).IndexOfAnyExcept("0123456789") < 0
+            && !(json.StartsWith("-0", StringComparison.Ordinal) && json.Length == 2);
+        if (plainInteger)
+            return json;
+        if (!double.TryParse(json, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) || double.IsNaN(d) || double.IsInfinity(d))
+            return "null";
+        if (d == 0)
+            return "0";
+        // Shortest round-trip digits and exponent, then ECMAScript's layout (decimal for 1e-6 <= |d| < 1e21).
+        string shortest = Math.Abs(d).ToString("R", CultureInfo.InvariantCulture);
+        int ePos = shortest.IndexOfAny(['E', 'e']);
+        string mantissa = ePos < 0 ? shortest : shortest[..ePos];
+        int exp10 = ePos < 0 ? 0 : int.Parse(shortest[(ePos + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        int dot = mantissa.IndexOf('.');
+        string all = dot < 0 ? mantissa : mantissa.Remove(dot, 1);
+        string digits = all.TrimStart('0');
+        int intDigits = dot < 0 ? mantissa.Length : dot;
+        // Leading zeros of a fraction (0.00012) shift the decimal point: it sits after n digits of `digits`.
+        int n = intDigits + exp10 - (all.Length - digits.Length);
+        digits = digits.TrimEnd('0');
+        if (digits.Length == 0)
+            return "0";
+        int k = digits.Length;
+        string body;
+        if (k <= n && n <= 21)
+            body = digits + new string('0', n - k);
+        else if (0 < n && n <= 21)
+            body = digits[..n] + "." + digits[n..];
+        else if (-6 < n && n <= 0)
+            body = "0." + new string('0', -n) + digits;
+        else
+        {
+            int e = n - 1;
+            string m = k == 1 ? digits : digits[..1] + "." + digits[1..];
+            body = m + "e" + (e >= 0 ? "+" : "-") + Math.Abs(e).ToString(CultureInfo.InvariantCulture);
+        }
+        return d < 0 ? "-" + body : body;
     }
 }

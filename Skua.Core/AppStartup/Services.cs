@@ -36,7 +36,8 @@ public static class Services
     /// <remarks>
     /// Uses the <see cref="IScriptReferenceProvider"/> and <see cref="IScriptNamespaceProvider"/> registered in
     /// <paramref name="s"/>, falling back to <see cref="DesktopScriptReferenceProvider"/> and
-    /// <see cref="ScriptNamespaceProvider.Desktop"/> when none is registered.
+    /// <see cref="ScriptNamespaceProvider.Desktop"/> when none is registered, and the
+    /// <see cref="IScriptCompileRewriter"/> if one is registered (none: scripts compile as written).
     /// </remarks>
     public static Compiler CreateCompiler(IServiceProvider s)
     {
@@ -48,6 +49,8 @@ public static class Services
         compiler.AddAssemblies(referenceProvider.GetReferences());
         compiler.AddNamespaces(namespaceProvider.GetNamespaces().ToArray());
         compiler.SaveGeneratedCode = true;
+        // Null on the desktop: scripts compile as written.
+        compiler.Rewriter = s.GetService<IScriptCompileRewriter>();
         return compiler;
     }
 }

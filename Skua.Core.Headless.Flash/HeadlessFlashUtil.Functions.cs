@@ -260,7 +260,7 @@ public sealed partial class HeadlessFlashUtil
         object? result = fn.Handler(args);
         if (ReferenceEquals(result, Void))
             return null;
-        return result is JsonNode node ? node.ToJsonString() : result is null ? "null" : result;
+        return result is JsonNode node ? node.ToAs3Json() : result is null ? "null" : result;
     }
 
     // ---------------------------------------------------------------- RemoteRegistry

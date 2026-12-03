@@ -241,6 +241,31 @@ loads nothing. The memory line shows the count ("N script asm").
 VibeSkua marker); for any other version it requires Windows 10 and stops every script. See
 `SkuaScriptHostAdapter.ReportedSkuaVersion`.
 
+**Compile-time compatibility rewrites** (`Skua.App.Droid.Scripting/DroidScriptCompat.cs`). Skua.Core has a seam,
+`IScriptCompileRewriter`, that `Compiler` applies to each syntax tree before it emits (the desktop registers none and
+compiles as before). The app registers `ScriptMemberRedirector` in both of an engine's Skua sessions (the engine's and
+its `:compiler` process's): a call of a static member, bound by Roslyn's semantic model (any qualification, an alias,
+`using static`), is compiled as a call of the same-named member of a shim in Skua.Core (`Skua.Core.Scripts.Compat`)
+when the shim has an overload with exactly the same parameter and return types. Instance calls, method groups, a
+script's own type of the same name and overloads without a mirror are left alone; only the callee is replaced, on its
+own line, so compile errors keep their line numbers. What is redirected:
+
+| Call | On Android |
+|---|---|
+| `Process.Start` (4 overloads) | a web link (or `explorer <link>`) opens through the app (logged while no browser opener is set); anything else (CoreArmyLite's `Skua.Manager.exe`, `notepad`, `cmd`, `msiexec`) is logged in the script log and skipped, returning null, instead of a `Win32Exception` |
+| `Environment.MachineName` | `VS-` + 12 random hex digits, created once in the main process's `files/droid/machine-name.txt` and read by every slot: CoreArmyLite's room number (`getRoomNr`: machine name, user name and the hour) is the same in every slot of one phone and differs between phones (Android answers "localhost" everywhere) |
+| `File.WriteAllText/Lines/Bytes(Async)` | under the army sync folders (`options/`, `%AppData%\Skua`): a temporary file next to the target, then a rename (a symlink is written through); elsewhere unchanged |
+| `File.AppendAllText/Lines/Bytes(Async)`, `File.AppendText` | the whole content in one write at the end of the file under an fcntl lock (other processes) and a process lock (threads); `AppendText` keeps what is written until the writer is flushed or disposed. Readers take no lock |
+
+Not redirected: `OperatingSystem.IsWindows*` / `RuntimeInformation.IsOSPlatform`, on purpose: the only gate on them in
+auqw/Scripts is CoreBots' updater, which on "Windows" would download and start an `.msi` (the reported version skips
+it); constructors (`new FileStream(path, FileMode.Append)`, `new StreamWriter(path, true)`). The rewriter's identity
+(a hash of the redirect list and every shim member's signature) salts every compiled-script cache key, the script's
+and each include's (`ScriptManager.RewriterSalt`): changing the rules recompiles; without a rewriter the keys are the
+old ones. `ScriptCompatTests` covers each redirect, what is left alone, line numbers, the mirror signatures, the
+cache keys through the compiler process, and six processes appending 2000 lines each (all 12000 intact; with .NET's
+own appends 10416 were intact in the same run).
+
 **Unattended dialogs.** Message boxes never wait: yes/no questions get *No*; a choice of several buttons gets the
 declining one when offered (Cancel / No / Abort / Close), else None / Skip / OK / Continue, else the first button; a
 single button is pressed. Confirmation and input dialogs (the grabber's buy and sell quantities) are declined. Every
@@ -325,6 +350,26 @@ Measured once from Linux: 1953 scripts (13.2 MB) in 28 s.
 
 Reference images scripts compile against are packed as APK assets under `assets/script-refs/` by
 `ScriptReferences.targets`; the tests compile real scripts through Skua.Core against exactly that set.
+
+**Whole-repository audit** (`Skua.App.Droid.Tests/ScriptAuditTests.cs`, opt-in): clone auqw/Scripts somewhere
+disposable, then
+
+```sh
+TMPDIR=/some/tmp SKUA_SCRIPT_AUDIT_REPO=/path/to/Scripts SKUA_SCRIPT_AUDIT_OUT=/path/report.md \
+  dotnet test Skua.App.Droid/Skua.App.Droid.Tests --filter "FullyQualifiedName~ScriptAuditTests"
+```
+
+It compiles every script of scripts.json through `ScriptCompileWorker` (the `:compiler` process's code: the APK's
+reference images, rewrites included; `SKUA_SCRIPT_AUDIT_REWRITE=0` without them), groups the failures by cause, scans
+each file with its includes on Roslyn's semantic model for Windows-only APIs (Process, MachineName, OS checks,
+registry, WinForms, P/Invoke, Windows paths) and for every Flash call with a constant path or callback, and probes each
+one on a logged-in `HeadlessFlashUtil` (fake server), reading the gap log. Counts are per script through its includes.
+`SKUA_SCRIPT_AUDIT_BASELINE=<earlier .json>` compares. Measured on the Skua branch of 2026-11-28 (1959 scripts, about
+1.5 min on 4 cores): 1946 compile, the same with and without the rewrites; the 13 failures are the scripts' own (6 use
+upstream Skua's `Skua.Core.ViewModels`, which this fork does not have, 6 templates and examples with missing includes
+or typos, one without a public class). Direct Flash use is 63 distinct paths, nearly all from CoreBots; the two gaps
+found (`uoPref.bGuild`, `sFilePath`) are answered now, and the bridge applies the `uopref` packets scripts send to
+`uoPref` (CoreBots turns social options off at start and back on at the end by reading them).
 
 ## Script check (before a script runs)
 
@@ -450,6 +495,15 @@ snapshot with name and ID indexes through an optional `IFlashUtil` capability (`
 copy only the item they return; the desktop has no such bridge and runs the interface's own code. Names compare as
 before: ignoring case (Skua's assemblies are woven with Caseless), first match in list order (`ItemLookupTests` checks
 every lookup against a fresh parse, with duplicate names, case variants, classes, quantity 0 and the class points).
+
+*Text the bridge returns.* What skua.swf returns is AS3's `JSON.stringify` of the game's values, carried by Flash as
+XML that the Windows FlashUtil unescapes once: scripts get the stringified text unchanged. The bridge writes the same
+text (`JsonUtil.ToJson`): only `"`, `\` and control characters escaped, `& ' < > +` and non-ASCII as they are
+(System.Text.Json's default writer escaped them as `&`...), numbers as AS3 Numbers. Strings are neither escaped
+nor decoded: names with `&amp;` (which Skua's LoadoutService and some scripts undo with `Replace("&amp;", "&")`) come
+that way from the server; the community QuestData.json, dumped through Flash, has both `Crag &amp; Bamboozle` and
+`Crag & Bamboozle` for the same item. `FlashTextTests` checks the raw text, the typed reads and the item-list
+snapshots with both forms.
 `Items` still gives a new list of new items (a script may change it): 0.4 MB for 3000. The bank's JSON text is built
 only for a raw `getGameObject` of the path and held weakly. `GameClient.Character()` copies the item lists only when
 they changed. The app's bank rows (the same list instance while the bank is unchanged) are built without copying
@@ -987,7 +1041,8 @@ locks nothing between writers), so two clients appending at the same moment can 
 on Linux (CoreCLR, same CoreLib as Android): 6 processes x 2000 `File.AppendText` lines gave 8687 lines, 7681 intact,
 of 12000. On Windows the second appender gets a sharing violation and CoreArmyLite retries. This only concerns
 `ArmyLogging` (`sendDone` writes once, so a lost line leaves the party waiting); no current community script enables
-it. Making script appends safe needs a compile-time shim for scripts' `File` calls (comparison report idea #3). The
+it. Scripts' `File.Append*` / `File.AppendText` and whole-file writes into these folders are now redirected at compile
+time to locked appends and temp-and-rename writes (Scripts, *Compile-time compatibility rewrites*). The
 named mutex is not relied on (Mono's named mutexes may be per process); CoreUltra's temp-and-replace keeps its files
 whole either way.
 
