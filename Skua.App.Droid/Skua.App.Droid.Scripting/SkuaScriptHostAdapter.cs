@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Skua.App.Droid.Core.Engine;
 using Skua.App.Droid.Core.Notifications;
 using Skua.App.Droid.Core.Plugins;
+using Skua.App.Droid.Core.Scripts;
 using Skua.App.Droid.Core.Skills;
 using Skua.App.Droid.Plugins;
 using Skua.Core.Headless;
@@ -10,6 +11,7 @@ using Skua.Core.Headless.Flash;
 using Skua.Core.Headless.Host;
 using Skua.Core.Headless.Net;
 using Skua.Core.Interfaces;
+using Skua.Core.Interfaces.Services;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.Options;
@@ -93,6 +95,17 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
     /// memory, and Skua's own compile at the start then finds everything in the cache.
     /// </summary>
     public ScriptPrecompiler? Precompiler { get; set; }
+
+    /// <summary>
+    /// The check before scripts run (is every file the verified community version, or a version the user trusts?).
+    /// Applied to every start: the app's own (<see cref="StartAsync(ScriptStartOptions, CancellationToken)"/>, asking when
+    /// attended), an options compile (<see cref="GetOptionsAsync(string, string?, CancellationToken)"/>, which runs the
+    /// script's constructor) and Skua's own restarts (relogin), through ScriptManager.StartGate. Null checks nothing.
+    /// </summary>
+    public ScriptTrustGate? Trust { get; init; }
+
+    // Inside StartAsync (its own failure handling reports a refused start); outside, a refusal came from Skua's own restart.
+    private int _starting;
 
     /// <summary>Roslyn compilations this process emitted for the engine's compiles (0 while the compiler process does them).</summary>
     public long InProcessCompilations => Interlocked.Read(ref _inProcessCompilations);
@@ -217,7 +230,16 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         try
         {
             HeadlessSkuaSession skua = HeadlessSkuaSession.Create(options);
-            skua.Services.GetRequiredService<ScriptManager>().LoadContextFactory = _loadContext.BeginCompile;
+            ScriptManager manager = skua.Services.GetRequiredService<ScriptManager>();
+            manager.LoadContextFactory = _loadContext.BeginCompile;
+            if (Trust is ScriptTrustGate trust)
+            {
+                // Includes resolve exactly as Skua will resolve them for the compile.
+                IScriptPathResolver resolver = skua.Services.GetRequiredService<IScriptPathResolver>();
+                trust.Resolver = (owner, specifier) => resolver.Resolve(owner, specifier).SelectedPath;
+                manager.StartGate = trust.CheckAtStart;
+                trust.Refused += OnTrustRefused;
+            }
             skua.ScriptRunningChanged += OnScriptRunningChanged;
             skua.ScriptError += OnScriptError;
             skua.Scripts.PropertyChanged += OnScriptManagerPropertyChanged;
@@ -357,6 +379,41 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             SetStatus(new ScriptStatus(ScriptRunState.Faulted, path, null, "The script file does not exist."));
             throw new EngineException($"No script at {path}.");
         }
+        Interlocked.Increment(ref _starting);
+        try
+        {
+            await StartCheckedAsync(s, path, options, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _starting);
+        }
+    }
+
+    private async Task StartCheckedAsync(HeadlessSkuaSession s, string path, ScriptStartOptions options, CancellationToken cancellationToken)
+    {
+        if (Trust is ScriptTrustGate trust)
+        {
+            SetStatus(new ScriptStatus(ScriptRunState.Compiling, path, null, "Checking the script..."));
+            try
+            {
+                await trust.EnsureAllowedAsync(path, attended: !options.Unattended, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ScriptNotTrustedException e)
+            {
+                SetStatus(e.Declined
+                    ? new ScriptStatus(ScriptRunState.Idle, path, null, "Not started.")
+                    : new ScriptStatus(ScriptRunState.Faulted, path, null, e.Message));
+                Emit(e.Declined ? EngineLogLevel.Info : EngineLogLevel.Error, "scripts", e.Message);
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                SetStatus(new ScriptStatus(ScriptRunState.Idle, path, null, "Cancelled."));
+                throw;
+            }
+            SetStatus(new ScriptStatus(ScriptRunState.Compiling, path, null, "Compiling..."));
+        }
 
         Exception? failure;
         try
@@ -459,6 +516,9 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         string path = Path.GetFullPath(scriptPath);
         if (!File.Exists(path))
             throw new EngineException($"No script at {path}.");
+        // Building the option list creates the script object: its constructor and field initialisers are script code.
+        if (Trust is ScriptTrustGate trust)
+            await trust.EnsureAllowedAsync(path, attended: true, cancellationToken, forOptions: true).ConfigureAwait(false);
         await _compileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -548,6 +608,9 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
         s.ScriptError -= OnScriptError;
         s.Scripts.PropertyChanged -= OnScriptManagerPropertyChanged;
         s.Services.GetRequiredService<ScriptManager>().LoadContextFactory = null;
+        s.Services.GetRequiredService<ScriptManager>().StartGate = null;
+        if (Trust is ScriptTrustGate trust)
+            trust.Refused -= OnTrustRefused;
         await s.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -601,6 +664,16 @@ public sealed class SkuaScriptHostAdapter : ISessionScriptHost, IPluginBackendSo
             ? new ScriptStatus(ScriptRunState.Idle, current.ScriptPath, null, "Stopped.")
             : new ScriptStatus(ScriptRunState.Faulted, current.ScriptPath, null, error));
         Emit(EngineLogLevel.Info, "scripts", $"{Path.GetFileName(current.ScriptPath)} stopped.");
+    }
+
+    // A start refused by the trust check. Inside StartAsync its own handling reports it; outside, Skua restarted the
+    // script by itself (relogin) and the refusal is this run's end.
+    private void OnTrustRefused(object? sender, ScriptTrustRefusal refusal)
+    {
+        if (Volatile.Read(ref _starting) > 0)
+            return;
+        Emit(EngineLogLevel.Error, "scripts", refusal.Message);
+        SetStatus(new ScriptStatus(ScriptRunState.Faulted, refusal.Report.ScriptPath, null, refusal.Message));
     }
 
     private void OnScriptError(object? sender, Exception e)

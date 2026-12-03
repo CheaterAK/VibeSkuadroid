@@ -138,6 +138,12 @@ public sealed class ScriptRepositorySync : IScriptRepositorySync, IDisposable
 
     public bool Available => true;
 
+    /// <summary>
+    /// Where the verified index is recorded as the official script versions (the check before scripts run, see
+    /// <see cref="ScriptTrustStore.RecordOfficial"/>); null records nothing.
+    /// </summary>
+    public ScriptTrustStore? Trust { get; init; }
+
     public string Description =>
         "Community scripts: github.com/auqw/Scripts (branch Skua), downloaded from raw.githubusercontent.com into the app's script folder. "
         + "Only new and changed files are downloaded; your own scripts are left alone.";
@@ -230,6 +236,21 @@ public sealed class ScriptRepositorySync : IScriptRepositorySync, IDisposable
             if (!seen.Add(destination))
                 continue; // the same file twice (or twice ignoring case on a case-insensitive file system)
             wanted.Add((entry, destination, url));
+        }
+
+        // The index came from the fixed repository over HTTPS and passed every check above: its hashes are the official
+        // versions from now on (the check before a script runs compares against them).
+        if (Trust is ScriptTrustStore trust && wanted.Count > 0)
+        {
+            try
+            {
+                trust.RecordOfficial(wanted.Select(w => (w.Entry.Path, w.Entry.Sha256!)));
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                AddProblem(problems, $"the list of official versions could not be saved ({e.Message}); scripts are checked against the previous one");
+                Warn($"Script sync: recording the official versions failed: {e.GetType().Name}: {e.Message}");
+            }
         }
 
         // Check what is already current (SHA-256 against the index).

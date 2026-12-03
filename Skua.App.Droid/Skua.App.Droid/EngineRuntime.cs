@@ -155,7 +155,7 @@ internal static class EngineRuntime
 
     /// <summary>What a successful composition produced; published as one object once everything is in place.</summary>
     private sealed record Composition(EngineHost Host, AndroidPlatformServices Platform, ScriptLibrary Library, NotificationHub Notifications,
-        Skua.App.Droid.Core.GameView.GameViewSwitch GameView, Skua.App.Droid.Core.Army.ArmyCoordinator Army);
+        Skua.App.Droid.Core.GameView.GameViewSwitch GameView, Skua.App.Droid.Core.Army.ArmyCoordinator Army, ScriptTrustGate Trust);
 
     /// <summary>The expensive part, on the background thread.</summary>
     private static Composition Compose()
@@ -171,8 +171,12 @@ internal static class EngineRuntime
         CrashCapture.Info($"engine: settings, vault (available: {vault.IsAvailable}) and script library ready");
 
         ScriptReferenceSet references = LoadScriptReferences(application);
+        // The check before scripts run: official versions (recorded by the verified sync) and the user's choices, in
+        // files sealed with a key kept in the Keystore-protected store. The army slots read the same files.
+        ScriptTrustGate trust = CreateScriptTrust(paths, paths, secrets);
         IScriptHost scripts = new SkuaScriptHostAdapter(references, new ScriptAssemblyStore(), paths.ScriptsDir)
         {
+            Trust = trust,
             // Scripts compile in the short-lived ":compiler" process: Roslyn's peak (~430 MB for CoreBots) and what it leaves
             // behind never enter this process's heap; here they are only loaded from the cache.
             Precompiler = new ScriptPrecompiler(new Compiler.CompilerClient(application, 1), references.Identity,
@@ -209,6 +213,13 @@ internal static class EngineRuntime
             DiagnosticText.Secrets,
             log: CrashCapture.Info);
         host.RestartStarting += (_, _) => notifications.History.Flush();
+        // A start refused by the script check with nobody to ask (queue, army slot 1, Skua's relogin restart): the
+        // Notification Center and a system notice say why, so an unattended run does not just stop silently.
+        trust.Refused += (_, refusal) =>
+        {
+            notifications.History.Add(new NotificationEntry(DateTimeOffset.UtcNow, NotificationKind.Warning, refusal.Message));
+            EngineService.PostScriptNotice(application, refusal.Message);
+        };
 
         // The foreground service follows the engine: started as soon as a session or script is active.
         engine.SnapshotChanged += (_, snapshot) => EngineService.EnsureRunningFor(application, snapshot);
@@ -230,7 +241,18 @@ internal static class EngineRuntime
         // slot 1 (this engine) only; light army accounts have no Skua engine to hand over.
         Skua.App.Droid.Core.GameView.GameViewSwitch gameView = new(host, new global::Skua.App.Droid.GameView.AndroidGameViewLauncher(application));
         CrashCapture.Info($"Engine ready. Script references: {references.Files.Count} images{(references.IsComplete ? string.Empty : " (incomplete)")}.");
-        return new Composition(host, platform, library, notifications, gameView, army);
+        return new Composition(host, platform, library, notifications, gameView, army, trust);
+    }
+
+    /// <summary>
+    /// The script trust check of a process: the sealed files in the main process's app folder (<paramref name="main"/>;
+    /// slots read the main one), the key in the shared Keystore-protected store, includes resolved in this process's
+    /// script folder.
+    /// </summary>
+    internal static ScriptTrustGate CreateScriptTrust(AppPaths main, AppPaths own, ISecretStore secrets)
+    {
+        ScriptTrustStore store = new(main.AppDataDir, new SecretStoreTrustKey(secrets), warn: CrashCapture.Info);
+        return new ScriptTrustGate(store, own.ScriptsDir) { Log = CrashCapture.Info };
     }
 
     /// <summary>The Keystore-backed store, or a store that remembers nothing if the Keystore cannot be used at all.</summary>
@@ -276,9 +298,10 @@ internal static class EngineRuntime
             new AvaloniaUiDispatcher(),
             new AvaloniaFilePicker(),
             composition.Library,
-            new ScriptRepositorySync(composition.Library, Paths.SkuaDir, warn: CrashCapture.Info),
+            new ScriptRepositorySync(composition.Library, Paths.SkuaDir, warn: CrashCapture.Info) { Trust = composition.Trust.Store },
             Paths)
         {
+            ScriptTrust = composition.Trust,
             Notifications = composition.Notifications,
             GameView = composition.GameView,
             Army = composition.Army,

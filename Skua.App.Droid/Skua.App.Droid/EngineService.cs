@@ -37,6 +37,7 @@ public sealed class EngineService : Service
 
     internal const int NotificationId = 1001;
     private const int RestartNoticeId = 1002;
+    private const int ScriptNoticeId = 1003;
     internal const string ChannelId = "engine";
     private const string NoticeChannelId = "notices";
 
@@ -490,6 +491,30 @@ public sealed class EngineService : Service
             CrashCapture.NonFatal("stopForeground", e);
         }
         StopSelf();
+    }
+
+    /// <summary>Posts a tap-to-open notice about a script (a start refused by the script check). Never throws.</summary>
+    public static void PostScriptNotice(Context context, string text)
+    {
+        try
+        {
+            CreateChannels(context);
+            PendingIntent open = PendingIntent.GetActivity(context, 4, new Intent(context, typeof(MainActivity)),
+                PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent)!;
+            Notification notice = new NotificationCompat.Builder(context, NoticeChannelId)
+                .SetSmallIcon(Resource.Drawable.ic_stat_engine)!
+                .SetContentTitle("Script not started")!
+                .SetContentText(text)!
+                .SetStyle(new NotificationCompat.BigTextStyle().BigText(text))!
+                .SetAutoCancel(true)!
+                .SetContentIntent(open)!
+                .Build()!;
+            NotificationManagerCompat.From(context)!.Notify(ScriptNoticeId, notice);
+        }
+        catch (Exception e) when (e is Java.Lang.Exception or InvalidOperationException)
+        {
+            // Notifications not permitted or refused: the log and the Notification Center still have it.
+        }
     }
 
     /// <summary>Posts a tap-to-open notice (used when Android refused to restart the service from the background).</summary>

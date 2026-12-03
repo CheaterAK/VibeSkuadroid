@@ -29,6 +29,12 @@ public sealed record AppServices(
     /// <summary>The army (accounts, light sessions, full slot processes); null where the host has none: no Army page.</summary>
     public Army.ArmyCoordinator? Army { get; init; }
 
+    /// <summary>
+    /// The check before scripts run (verified community version, or a version the user trusts); null where the host has
+    /// none (every script then runs unchecked, as before).
+    /// </summary>
+    public ScriptTrustGate? ScriptTrust { get; init; }
+
     /// <summary>Reads the device's memory for the Army page (Android's ActivityManager.MemoryInfo).</summary>
     public Func<Army.DeviceMemory>? DeviceMemory { get; init; }
 }

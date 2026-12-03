@@ -362,8 +362,14 @@ public sealed partial class ArmyViewModel : ObservableObject, IDisposable
         }
         bool perAccount = ProfilePerAccount;
         string script = Path.GetFileNameWithoutExtension(full);
-        return RunAsync($"Load {script} to all", () => Coordinator.LoadScriptToAllAsync(full,
-            m => perAccount ? new ScriptStartOptions($"Army_{script}_{m.Account.Id}", Silent: true) : ScriptStartOptions.Default));
+        return RunAsync($"Load {script} to all", async () =>
+        {
+            // Army members start unattended (only verified or always-trusted versions run): ask now, while someone is here.
+            if (_services.ScriptTrust is { } trust && !await trust.ApproveForUnattendedAsync([full], CancellationToken.None))
+                throw new EngineException($"Not started: {script} is not a verified community version, and the army runs only versions you chose to always trust.");
+            return await Coordinator.LoadScriptToAllAsync(full,
+                m => perAccount ? new ScriptStartOptions($"Army_{script}_{m.Account.Id}", Silent: true) : ScriptStartOptions.Default);
+        });
     }
 
     [RelayCommand]

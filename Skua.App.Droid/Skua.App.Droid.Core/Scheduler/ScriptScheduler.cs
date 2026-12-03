@@ -776,7 +776,7 @@ public sealed class ScriptScheduler : IDisposable
                 {
                     QueueStatus at = Status;
                     Log(EngineLogLevel.Info, $"Queue: starting {entry.Name} ({at.Index + 1}/{at.Count}).");
-                    Task start = _engine.StartScriptAsync(path, new ScriptStartOptions(entry.OptionStorage, Silent: true), ct);
+                    Task start = _engine.StartScriptAsync(path, new ScriptStartOptions(entry.OptionStorage, Silent: true, Unattended: true), ct);
                     // "Running" only once the engine has the start: a pause by whoever sees it then waits for the
                     // start (or finds the script running) instead of finding no script.
                     SetResult(entry, "Running", null);

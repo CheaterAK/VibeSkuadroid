@@ -70,7 +70,11 @@ public sealed record ScriptStatus(ScriptRunState State, string? ScriptPath, Date
 /// It stays in effect for that script until the next start, so Skua's relogin restart of the script reads the same options.
 /// </param>
 /// <param name="Silent">Unattended (Skua's <c>SilentConfig</c>): option windows are never shown; reset notices are logged.</param>
-public sealed record ScriptStartOptions(string? OptionStorage = null, bool Silent = false)
+/// <param name="Unattended">
+/// Nobody started it by hand (the queue, the army): a script version that is not verified is refused instead of asking
+/// (see <c>ScriptTrustGate</c>); only versions the user chose to always trust run.
+/// </param>
+public sealed record ScriptStartOptions(string? OptionStorage = null, bool Silent = false, bool Unattended = false)
 {
     public static ScriptStartOptions Default { get; } = new();
 }
@@ -292,7 +296,7 @@ public interface IFlashGapSource
 }
 
 /// <summary>A failure with a message fit for the user (no secrets, no stack trace).</summary>
-public sealed class EngineException : Exception
+public class EngineException : Exception
 {
     public EngineException(string message, Exception? inner = null)
         : base(message, inner)

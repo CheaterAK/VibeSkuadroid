@@ -453,7 +453,9 @@ public sealed class ArmyCoordinator : IAsyncDisposable
                 return Note(m, false, "Skipped: light accounts cannot run scripts (start Fight or Quest on them, or make the account full).");
             if (!m.IsOnline || m.Engine is null)
                 return Note(m, false, "Skipped: not online");
-            ScriptStartOptions options = profileFor?.Invoke(m) ?? ScriptStartOptions.Default;
+            // Unattended for every member: a script version that is not verified is refused, not asked about (the Army
+            // page asks once before, offering "Always trust").
+            ScriptStartOptions options = (profileFor?.Invoke(m) ?? ScriptStartOptions.Default) with { Unattended = true };
             await m.Engine.StartScriptAsync(scriptPath, options, cancellationToken).ConfigureAwait(false);
             return Note(m, true, $"Started {Path.GetFileNameWithoutExtension(scriptPath)}");
         });

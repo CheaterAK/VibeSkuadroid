@@ -149,7 +149,7 @@ public sealed class SlotEndpoint : IDisposable
                         ArmyNames.RequireOptionStorage(storage);
                         _host.PrepareOptionProfile(storage);
                     }
-                    await engine.StartScriptAsync(path, new ScriptStartOptions(storage, SlotProtocol.GetBool(a, "silent", storage is not null)), ct).ConfigureAwait(false);
+                    await engine.StartScriptAsync(path, new ScriptStartOptions(storage, SlotProtocol.GetBool(a, "silent", storage is not null), Unattended: true), ct).ConfigureAwait(false);
                     return null;
                 }
             case SlotOps.StopScript:

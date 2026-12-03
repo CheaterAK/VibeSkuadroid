@@ -25,7 +25,10 @@ internal static class Program
 
         SettingsStore settings = new(paths.SettingsFile);
         // Scripts compile against the managed assemblies next to the preview (no APK assets on the desktop).
-        SkuaScriptHostAdapter scripts = new(null, new ScriptAssemblyStore(), paths.ScriptsDir);
+        // The script check as on the phone; without a secret store its key lives in memory, so the official list and
+        // "always trust" choices last until the preview exits.
+        ScriptTrustGate trust = new(new ScriptTrustStore(paths.AppDataDir, new SecretStoreTrustKey(new UnavailableSecretStore())), paths.ScriptsDir);
+        SkuaScriptHostAdapter scripts = new(null, new ScriptAssemblyStore(), paths.ScriptsDir) { Trust = trust };
         HeadlessBotEngine engine = new(new HeadlessEngineOptions { AutoReconnect = settings.Current.AutoReconnect }, scripts);
         // Deliberately no secret store on desktop: the desktop CryptoUtils key is derived from machine/user name.
         EngineHost host = new(engine, settings, new CredentialVault(new UnavailableSecretStore()), new ResumeStore(paths.ResumeFile), new NullPlatformServices());
@@ -36,9 +39,10 @@ internal static class Program
         NotificationHub notifications = new(engine, new NotificationSettingsStore(paths.NotificationSettingsFile),
             new NotificationHistory(paths.NotificationHistoryFile), new RecordingDropAlertSink(),
             new WebhookUrlVault(new UnavailableSecretStore()), new DiscordWebhookSender());
-        AppBootstrap.Factory = () => new AppServices(host, new AvaloniaUiDispatcher(), new AvaloniaFilePicker(), library, new ScriptRepositorySync(library, paths.SkuaDir), paths)
+        AppBootstrap.Factory = () => new AppServices(host, new AvaloniaUiDispatcher(), new AvaloniaFilePicker(), library, new ScriptRepositorySync(library, paths.SkuaDir) { Trust = trust.Store }, paths)
         {
             Notifications = notifications,
+            ScriptTrust = trust,
         };
 
         try

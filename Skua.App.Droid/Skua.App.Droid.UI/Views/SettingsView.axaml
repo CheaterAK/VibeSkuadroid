@@ -69,6 +69,17 @@
         </StackPanel>
       </Border>
 
+      <Border Classes="card" IsVisible="{Binding HasScriptTrust}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="caption" Text="SCRIPTS" />
+          <CheckBox IsChecked="{Binding ScriptCheckEnabled}" Content="Check scripts before they run" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Before a script runs, the app compares it and every file it includes with the community versions it downloaded and checked. Your own or edited scripts ask once (Run once / Always trust this exact version); the queue, the army and relogin restarts run only versions you chose to always trust." />
+          <TextBlock Classes="muted" TextWrapping="Wrap" Text="{Binding ScriptTrustText}" />
+          <Button Classes="small" HorizontalAlignment="Left" Content="Forget trusted versions" Command="{Binding ForgetTrustedScriptsCommand}" />
+        </StackPanel>
+      </Border>
+
       <Border Classes="card">
         <StackPanel Spacing="4">
           <TextBlock Classes="caption" Text="ABOUT" />

@@ -187,13 +187,47 @@ public sealed partial class QueueViewModel : ObservableObject, IDisposable
     private bool CanStart() => !IsRunning && Count > 0;
 
     [RelayCommand(CanExecute = nameof(CanStart))]
-    private void Start() => Run(_queue.Start);
+    private async Task StartAsync()
+    {
+        if (await ApproveScriptsAsync())
+            Run(_queue.Start);
+    }
 
     private bool CanContinue() => !IsRunning && Count > 0 && _queue.Status.Index > 0 && _queue.Status.Index < Count;
 
     /// <summary>Runs from the entry the queue stopped at (after a stop, a failure or an interruption).</summary>
     [RelayCommand(CanExecute = nameof(CanContinue))]
-    private void Continue() => Run(_queue.Continue);
+    private async Task ContinueAsync()
+    {
+        if (await ApproveScriptsAsync())
+            Run(_queue.Continue);
+    }
+
+    /// <summary>
+    /// The queue runs unattended, so only verified community versions and versions trusted for good run: asks now, while
+    /// someone is there, about each entry's script that is neither ("Always trust" or Cancel). True to start.
+    /// </summary>
+    private async Task<bool> ApproveScriptsAsync()
+    {
+        if (_services.ScriptTrust is not { } trust)
+            return true;
+        List<string> paths = new();
+        foreach (QueueEntry entry in _queue.Entries)
+        {
+            try
+            {
+                paths.Add(_queue.FullPath(entry));
+            }
+            catch (EngineException)
+            {
+                // Reported by the queue when it reaches the entry.
+            }
+        }
+        if (await trust.ApproveForUnattendedAsync(paths, CancellationToken.None))
+            return true;
+        Message = "Not started: the queue runs only scripts that are verified community versions or that you chose to always trust.";
+        return false;
+    }
 
     [RelayCommand(CanExecute = nameof(IsRunning))]
     private async Task StopAsync()

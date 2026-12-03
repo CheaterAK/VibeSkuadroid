@@ -25,6 +25,8 @@ namespace Skua.App.Droid.Core.Platform;
 ///   droid/playlists/*.json        saved script queues (no secrets)
 ///   droid/notify.json             drop watch list, junk and webhook options (no secrets)
 ///   droid/notification-history.json  Notification Center history (no secrets)
+///   droid/script-official.sealed  official script versions (SHA-256s of the verified index), HMAC-sealed
+///   droid/script-trust.sealed     the script check's switch and "always trust" choices, HMAC-sealed
 /// no_backup/secrets/              Keystore-encrypted password and Discord webhook URL (Context.NoBackupFilesDir)
 /// cache/                          temporary files (Context.CacheDir, TMPDIR)
 /// </code>
