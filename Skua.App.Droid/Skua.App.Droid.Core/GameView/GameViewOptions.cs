@@ -19,7 +19,11 @@ public sealed record GameViewOptions
 {
     public static readonly int[] FrameRates = [2, 4, 8];
     public static readonly string[] Qualities = ["low", "medium"];
-    public static readonly string[] Renderers = ["webgl", "canvas", "wgpu-webgl", "auto"];
+    /// <remarks>
+    /// Our Ruffle build (build-ruffle.sh) has the webgl and canvas renderers only: wgpu-webgl, measured as the worst here,
+    /// is not built in, so a stored "wgpu-webgl" falls back to the default and "auto" picks webgl.
+    /// </remarks>
+    public static readonly string[] Renderers = ["webgl", "canvas", "auto"];
     public static readonly string[] PixelRatios = ["1", "1.5", "2", "native"];
 
     public const int MinMemoryLimitMb = 512;
@@ -32,7 +36,7 @@ public sealed record GameViewOptions
     /// <summary>Stage quality.</summary>
     public string Quality { get; init; } = "low";
 
-    /// <summary>Ruffle's renderer ("auto" lets Ruffle pick: wgpu-webgl on the measured phone, the worst choice there).</summary>
+    /// <summary>Ruffle's renderer ("auto" lets Ruffle pick; with our build that is webgl, falling back to canvas).</summary>
     public string Renderer { get; init; } = "webgl";
 
     /// <summary>

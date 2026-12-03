@@ -73,18 +73,22 @@ public static class RequestPolicy
     /// <list type="bullet">
     /// <item><c>connect-src</c>: the game's origin, the quest tracking URL (<see cref="ExtraRequests"/>) and the bridge
     /// URLs (never a real connection: the page's shim answers them).</item>
-    /// <item><c>script-src</c>: the page's own files; <c>'wasm-unsafe-eval'</c> for Ruffle's WebAssembly and
-    /// <c>'unsafe-eval'</c> for Ruffle's ExternalInterface, which calls page functions through <c>new Function</c>.</item>
+    /// <item><c>script-src</c>: the page's own files and <c>'wasm-unsafe-eval'</c> (compiling Ruffle's WebAssembly).
+    /// No <c>'unsafe-eval'</c>: <c>eval</c>, <c>new Function</c> and string timers are refused. Upstream Ruffle's
+    /// ExternalInterface evaluates the called name with <c>new Function</c>; our build (patch 0001 in
+    /// <c>ruffle-patches/</c>) calls the page's <c>ruffleExternalInterfaceCall</c> dispatcher instead, which reaches
+    /// only the page's own skua.swf handlers.</item>
     /// <item><c>worker-src 'none'</c>: Ruffle 0.7.1 starts a worker only for background execution, which the page turns
     /// off (<c>backgroundExecutionMode: "none"</c>); this also refuses service worker registration.</item>
     /// <item>No frames, plugins, forms, base URL changes or embedding.</item>
     /// </list>
     /// Checked in desktop Chromium: Ruffle reaches the game's login screen and the game's socket opens over the bridge
-    /// with this policy, and the probes for other connections, workers and frames are refused.
+    /// with this policy, and the probes for other connections, workers and frames are refused; with our Ruffle build,
+    /// skua.swf's ExternalInterface calls work both ways under it and <c>eval</c>/<c>new Function</c> are refused.
     /// </summary>
     public static readonly string ContentSecurityPolicy = string.Join("; ",
         "default-src 'none'",
-        "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'",
+        "script-src 'self' 'wasm-unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",

@@ -78,6 +78,7 @@ public sealed class GameViewActivity : Activity
     private string? _autoLoginAccount;
     private bool _prepared, _closing, _shutDown;
     private Action? _backgroundClose;
+    private readonly GameViewLiveness _liveness = new();
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -175,6 +176,31 @@ public sealed class GameViewActivity : Activity
             return;
         _hud.Text = _rec.Hud() + (_channel is { } c ? $" | sockets {c.ActiveConnections} open, {c.BytesFromServer / 1024} KB in" : string.Empty);
         _main.PostDelayed(Tick, 2000);
+    }
+
+    /// <summary>Pings the page every 30 s; three unanswered pings in a row close the view (<see cref="GameViewLiveness"/>).</summary>
+    private void LivenessTick()
+    {
+        if (_shutDown || _closing)
+            return;
+        if (_liveness.OnInterval())
+        {
+            string reason = $"the game view stopped responding (no answer for {GameViewLiveness.MaxMisses * GameViewLiveness.Interval.TotalSeconds:F0} s)";
+            _rec.Event("liveness", reason);
+            _status.Visibility = ViewStates.Visible;
+            _status.Text = "Closing: " + reason + ". Back to the bot.";
+            CloseView(reason);
+            return;
+        }
+        if (_liveness.Misses > 0)
+            _rec.Event("liveness", $"ping unanswered ({_liveness.Misses} in a row)");
+        _web?.EvaluateJavascript("window.vgame ? window.vgame.ping() : -1", new JsAnswer(_ => _liveness.OnAnswer()));
+        _main.PostDelayed(LivenessTick, (long)GameViewLiveness.Interval.TotalMilliseconds);
+    }
+
+    private sealed class JsAnswer(Action<string?> onAnswer) : Java.Lang.Object, IValueCallback
+    {
+        public void OnReceiveValue(Java.Lang.Object? value) => onAnswer(value?.ToString());
     }
 
     private void ShowReport()
@@ -404,6 +430,7 @@ public sealed class GameViewActivity : Activity
     {
         if (_closing)
             return;
+        _main.PostDelayed(LivenessTick, (long)GameViewLiveness.Interval.TotalMilliseconds);
         _status.Text = "Loading...";
         _rec.Mark("webview_create_start");
         WebView web = new(this);

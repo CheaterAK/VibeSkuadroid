@@ -37,7 +37,7 @@ public sealed partial class GameViewRecorder
     private readonly List<(string Key, string Value)> _header = [];
     private readonly Dictionary<string, double> _marks = [];
     private readonly List<(double T, string Kind, string Detail)> _events = [];
-    private readonly List<(double T, double Fps, double Raf, double LongTaskPct, double PacketsPerSec)> _fps = [];
+    private readonly List<(double T, double Fps, double Raf, double LongTaskPct, double PacketsPerSec, double TickP95, double TickP99, double SlowTicks)> _fps = [];
     private readonly List<(double T, double? WasmMB, double? JsHeapMB)> _pageMem = [];
     private readonly List<(double T, NativeMemorySample M)> _nativeMem = [];
     private readonly Dictionary<string, (int Count, double FirstT)> _console = [];
@@ -180,7 +180,8 @@ public sealed partial class GameViewRecorder
                 Mark(name, extra);
                 break;
             case "fps":
-                lock (_lock) AddSample(_fps, (Now, Num(r, "fps") ?? 0, Num(r, "raf") ?? 0, Num(r, "longTaskPct") ?? 0, Num(r, "packetsPerSec") ?? 0));
+                lock (_lock) AddSample(_fps, (Now, Num(r, "fps") ?? 0, Num(r, "raf") ?? 0, Num(r, "longTaskPct") ?? 0, Num(r, "packetsPerSec") ?? 0,
+                    Num(r, "tickP95") ?? 0, Num(r, "tickP99") ?? 0, Num(r, "slowTicks") ?? 0));
                 break;
             case "mem":
                 lock (_lock) AddSample(_pageMem, (Now, Num(r, "wasmMB"), Num(r, "jsHeapMB")));
@@ -335,13 +336,13 @@ public sealed partial class GameViewRecorder
         }
     }
 
-    private static void AppendFps(StringBuilder sb, string label, List<(double T, double Fps, double Raf, double LongTaskPct, double PacketsPerSec)> s)
+    private static void AppendFps(StringBuilder sb, string label, List<(double T, double Fps, double Raf, double LongTaskPct, double PacketsPerSec, double TickP95, double TickP99, double SlowTicks)> s)
     {
         CultureInfo ci = CultureInfo.InvariantCulture;
         if (s.Count == 0) { sb.AppendLine($"  {label}: no samples"); return; }
         List<double> f = s.Select(x => x.Fps).Order().ToList();
         double p10 = f[(int)Math.Floor((f.Count - 1) * 0.1)];
         sb.AppendLine(string.Create(ci,
-            $"  {label}: n={s.Count} avg {f.Average():F2} min {f[0]:F2} p10 {p10:F2} max {f[^1]:F2} | main-thread busy (long tasks) avg {s.Average(x => x.LongTaskPct):F0}% max {s.Max(x => x.LongTaskPct):F0}% | rAF avg {s.Average(x => x.Raf):F0}/s | packets avg {s.Average(x => x.PacketsPerSec):F1}/s"));
+            $"  {label}: n={s.Count} avg {f.Average():F2} min {f[0]:F2} p10 {p10:F2} max {f[^1]:F2} | main-thread busy (long tasks) avg {s.Average(x => x.LongTaskPct):F0}% max {s.Max(x => x.LongTaskPct):F0}% | Ruffle ticks avg {s.Average(x => x.Raf):F1}/s, tick p95 max {s.Max(x => x.TickP95):F1} ms, p99 max {s.Max(x => x.TickP99):F1} ms, over 50 ms {s.Sum(x => x.SlowTicks):F0} | packets avg {s.Average(x => x.PacketsPerSec):F1}/s"));
     }
 }

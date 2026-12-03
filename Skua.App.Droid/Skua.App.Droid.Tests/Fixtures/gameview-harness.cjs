@@ -64,7 +64,9 @@ setTimeout(async () => {
   // The app hands over the private port.
   port = { postMessage() {}, onmessage: null };
   listeners.message.forEach((f) => f({ data: "vibeskua-bridge", ports: [port] }));
-  window.requestLoadGame && window.requestLoadGame();
+  // skua.swf's ExternalInterface.call goes through the page's dispatcher (our Ruffle build has no eval path).
+  const ei = (name, ...args) => window.ruffleExternalInterfaceCall(name, [args]);
+  ei("requestLoadGame");
   if (scenario === "login-and-poll") {
     tick();
     state.loginVisible = "true"; state.ni = "false";
@@ -79,7 +81,7 @@ setTimeout(async () => {
   } else if (scenario === "packets-only") {
     state.reflect = false; // reading game objects fails altogether (every callback answers undefined)
     tick();
-    window.pext(['{"params":{"type":"json","dataObj":{"cmd":"moveToArea","areaName":"battleon-1"}}}']);
+    ei("pext", '{"params":{"type":"json","dataObj":{"cmd":"moveToArea","areaName":"battleon-1"}}}');
     tick();
   }
   // The WebSocket shim: nothing reachable from the patched constructor is the browser's own.
@@ -100,5 +102,21 @@ setTimeout(async () => {
     constructorWritable: (() => { try { W.prototype.constructor = RealWebSocket; } catch (e) { /* strict */ } return W.prototype.constructor === RealWebSocket; })(),
     rtcRemoved: !("RTCPeerConnection" in window),
   };
-  process.stdout.write(JSON.stringify({ records, calls, shim }) + "\n");
+  // The dispatcher: only the page's handlers are reachable, and it cannot be replaced.
+  const refused = [];
+  for (const name of ["eval", "alert", "pre-load", "window.open", "constructor", "__proto__", "toString", "Function"]) {
+    try { window.ruffleExternalInterfaceCall(name, ["x"]); } catch (e) { refused.push(name); }
+  }
+  const dispatcher = window.ruffleExternalInterfaceCall;
+  try { window.ruffleExternalInterfaceCall = () => "replaced"; } catch (e) { /* strict mode */ }
+  let redefined = false;
+  try { Object.defineProperty(window, "ruffleExternalInterfaceCall", { value: () => "replaced" }); redefined = true; } catch (e) { /* not configurable */ }
+  const external = {
+    refused,
+    replaceable: window.ruffleExternalInterfaceCall !== dispatcher || redefined,
+    debugReached: records.some((r) => r.type === "as3_debug"),
+  };
+  ei("debug", "hello");
+  external.debugReached = records.some((r) => r.type === "as3_debug" && r.msg === "hello");
+  process.stdout.write(JSON.stringify({ records, calls, shim, external }) + "\n");
 }, 50);
