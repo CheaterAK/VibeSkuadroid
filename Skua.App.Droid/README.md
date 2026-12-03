@@ -335,6 +335,26 @@ Measured once from Linux: 1953 scripts (13.2 MB) in 28 s.
 Reference images scripts compile against are packed as APK assets under `assets/script-refs/` by
 `ScriptReferences.targets`; the tests compile real scripts through Skua.Core against exactly that set.
 
+**Whole-repository audit** (`Skua.App.Droid.Tests/ScriptAuditTests.cs`, opt-in): clone auqw/Scripts somewhere
+disposable, then
+
+```sh
+TMPDIR=/some/tmp SKUA_SCRIPT_AUDIT_REPO=/path/to/Scripts SKUA_SCRIPT_AUDIT_OUT=/path/report.md \
+  dotnet test Skua.App.Droid/Skua.App.Droid.Tests --filter "FullyQualifiedName~ScriptAuditTests"
+```
+
+It compiles every script of scripts.json through `ScriptCompileWorker` (the `:compiler` process's code: the APK's
+reference images, rewrites included; `SKUA_SCRIPT_AUDIT_REWRITE=0` without them), groups the failures by cause, scans
+each file with its includes on Roslyn's semantic model for Windows-only APIs (Process, MachineName, OS checks,
+registry, WinForms, P/Invoke, Windows paths) and for every Flash call with a constant path or callback, and probes each
+one on a logged-in `HeadlessFlashUtil` (fake server), reading the gap log. Counts are per script through its includes.
+`SKUA_SCRIPT_AUDIT_BASELINE=<earlier .json>` compares. Measured on the Skua branch of 2026-11-28 (1959 scripts, about
+1.5 min on 4 cores): 1946 compile, the same with and without the rewrites; the 13 failures are the scripts' own (6 use
+upstream Skua's `Skua.Core.ViewModels`, which this fork does not have, 6 templates and examples with missing includes
+or typos, one without a public class). Direct Flash use is 63 distinct paths, nearly all from CoreBots; the two gaps
+found (`uoPref.bGuild`, `sFilePath`) are answered now, and the bridge applies the `uopref` packets scripts send to
+`uoPref` (CoreBots turns social options off at start and back on at the end by reading them).
+
 ## Tools
 
 Advanced Skills and CoreBots options are pages of the Tools hub (Settings > Tools), registered by `SkillToolPages.AddTo`
