@@ -88,7 +88,19 @@ jobs:
       - name: Install the Android SDK (platform 36, build-tools 36.0.0)
         run: bash build/android/setup-android-sdk.sh
 
-      - name: Fetch and verify the game view's pinned Ruffle web build
+      # The game view's Ruffle is our own build (upstream 0.7.1 + Skua.App.Droid/ruffle-patches), made by
+      # build-ruffle.sh and pinned in ruffle-build.sha256. The built files are cached by the inputs' hash; whatever
+      # the cache holds, fetch-ruffle.sh verifies every file against the pins before the APK build uses it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Skua.App.Droid/Skua.App.Droid/GameView/web/ruffle-0.7.1-vs
+          key: ruffle-web-${{ hashFiles('Skua.App.Droid/ruffle-build.sha256', 'Skua.App.Droid/build-ruffle.sh', 'Skua.App.Droid/ruffle-patches/*.patch') }}
+
+      - name: Build (or restore) and verify the game view's pinned Ruffle web build
         run: bash Skua.App.Droid/fetch-ruffle.sh
 
       # No signing secrets anywhere in this job: the APKs are signed with the SDK's debug key.

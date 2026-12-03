@@ -9,7 +9,7 @@ public class RequestPolicyTests
     [InlineData("https://game.aq.com/__vibeskua__/", "index.html")]
     [InlineData("https://GAME.aq.com/__vibeskua__/gameview.js", "gameview.js")]
     [InlineData("https://game.aq.com:443/__vibeskua__/config.json", "config.json")]
-    [InlineData("https://game.aq.com/__vibeskua__/ruffle-0.7.1/172de42e6619eac8f371.wasm", "ruffle-0.7.1/172de42e6619eac8f371.wasm")]
+    [InlineData("https://game.aq.com/__vibeskua__/ruffle-0.7.1-vs/core.ruffle.0123abcd.js", "ruffle-0.7.1-vs/core.ruffle.0123abcd.js")]
     [InlineData("https://game.aq.com/__vibeskua__/skua.swf?x=1", "skua.swf")]
     public void Serves_bundled_files_under_the_reserved_path(string url, string local)
     {

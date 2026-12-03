@@ -25,7 +25,7 @@ repo-root ones (Avalonia 11) do not apply here.
 Toolchain as in `build/android/README.md`, then:
 
 ```sh
-Skua.App.Droid/build-droid.sh [apk-output-dir]     # Ruffle fetch (game view), tests, Debug APK, Release APK
+Skua.App.Droid/build-droid.sh [apk-output-dir]     # Ruffle (game view; built from source if missing), tests, Debug APK, Release APK
 dotnet run --project Skua.App.Droid/Skua.App.Droid.Desktop   # desktop preview
 ```
 
@@ -552,12 +552,44 @@ only. Everything else is blocked and counted in the report.
 What `shouldInterceptRequest` never sees is held by the page's Content-Security-Policy, sent with every file the app
 serves (`RequestPolicy.ContentSecurityPolicy`): `connect-src` only `https://game.aq.com`, the quest tracking URL and
 the bridge URLs (so a real WebSocket, from an about:blank frame or anything else, is refused by the browser),
-`worker-src`, `frame-src`, `child-src` and `object-src` `'none'`; scripts only from the page's origin, with
-`'unsafe-eval'` (Ruffle's ExternalInterface calls page functions through `new Function`) and `'wasm-unsafe-eval'`. The
-shim's constructor leads nowhere near the browser's WebSocket, and WebRTC (which no CSP directive covers) is removed
-from the page. Service workers: their requests get the same rules (`DecideServiceWorker`) and no network, a service
-worker script is never loaded, and the page unregisters any it finds. The HTTP cache is cleared with the storage. In
-desktop Chromium, Ruffle reaches the login screen and the game's socket opens over the bridge with this policy.
+`worker-src`, `frame-src`, `child-src` and `object-src` `'none'`; scripts only from the page's origin, plus
+`'wasm-unsafe-eval'` (compiling Ruffle's WebAssembly). There is **no `'unsafe-eval'`**: `eval`, `new Function` and
+string timers are refused. Upstream Ruffle's `ExternalInterface.call(name, ...)` evaluates `name` as JavaScript with
+`new Function`; our build (patch 0001, below) calls the page's `ruffleExternalInterfaceCall(name, args)` instead, a
+non-writable function that reaches only the page's own skua.swf handlers (`requestLoadGame`, `debug`, `pext`, ...) and
+refuses (and reports, `external_call_refused`) every other name, such as `eval`, `alert` or `window.open`, so the SWF
+gets `undefined`. The shim's constructor leads nowhere near the browser's WebSocket, and WebRTC (which no CSP directive
+covers) is removed from the page. Service workers: their requests get the same rules (`DecideServiceWorker`) and no
+network, a service worker script is never loaded, and the page unregisters any it finds. The HTTP cache is cleared with
+the storage. In desktop Chromium, Ruffle reaches the login screen and the game's socket opens over the bridge with this
+policy; in headless Chromium with this exact policy and our build, a test SWF's ExternalInterface calls work both ways
+(SWF to page through the dispatcher, page to SWF callbacks), `eval`/`new Function`/string timers from page scripts
+throw `EvalError`, and the SWF's `ExternalInterface.call("eval", ...)` is refused.
+
+**Low-power ticking** (our Ruffle patches 0002 and 0004, set by the page):
+
+* *Frame pacing* (`lowPowerFramePacing`): upstream Ruffle ticks on every display refresh (60-120 times a second, each
+  reading the canvas size and polling gamepads) even at 4 fps. Ours sleeps on a timer when the next frame or
+  ActionScript timer is more than 30 ms away and wakes 12 ms early for the animation frame it runs in; touch, mouse and
+  key input wake it at once, so taps are drawn without waiting for the next frame. The page itself runs no animation
+  frame loop any more (it counted frames with one); frames are counted from Ruffle's draw calls.
+* *Background* (`backgroundExecutionMode: "throttled"`): while the view is hidden (app switched away, screen off) the
+  game keeps its connection (the view owns the session; the bot is logged out): Ruffle ticks once a second from a
+  main-thread timer (no worker: the CSP has `worker-src 'none'`), runs the frames that fell due (up to five per tick),
+  and draws nothing; the first tick after coming back draws. Upstream's choices were to pause (`"none"`: the game froze
+  and its socket data piled up) or to keep ticking and rendering from a worker.
+* *Loading frame rate*: the client loads at 24 fps (`setFrameRate`, which our build allows even though the
+  `frameRate` option forces the rate) during the first load (until the login screen, at most 60 s), from the game
+  server connection until in game, and while a map loads; on the login screen and in game it runs at the configured
+  rate (4 fps by default).
+
+**Robustness:** a request under `/game/api/` that has not answered within 30 s is aborted (the login API sometimes never
+answers, leaving "Authenticating Account Info..." forever); the view pings the page every 30 s (`vgame.ping()`,
+`GameViewLiveness`) and closes back to headless after three unanswered pings in a row (a stuck page or renderer); our
+Ruffle's `JSON.stringify` (patch 0003) leaves out an Event's own accessors (skua.swf stringifies each SmartFox
+extension event for `pext`, and upstream serialized `target`, the whole SmartFox client, on every packet) and writes
+whole numbers without `.0`, as Flash does. The report's frame rate lines add Ruffle's ticks per second, the p95/p99
+tick time (tick plus render) and the ticks over 50 ms.
 
 **In game** is what the client sets when it joins a map: `sfc.isConnected`, `world.myAvatar` set and
 `world.mapLoadInProgress` false (the spike polled `world.myAvatar.pMC` and never saw it), or the `moveToArea` packet
@@ -565,16 +597,52 @@ alone when game objects cannot be read. The page reports the login screen, in ga
 
 **Settings** (*Options* on the card, applied at the next open): renderer webgl, pixel ratio 1, 4 fps (2/4/8), quality
 low, hide players and disable FX on, kill lag off, mute on, HUD off, memory limit 1536 MB: the fastest and most stable
-combination measured on a Galaxy S21 Ultra (5.2 fps, main thread ~8% busy, PSS ~820 MB).
+combination measured on a Galaxy S21 Ultra (5.2 fps, main thread ~8% busy, PSS ~820 MB; with upstream Ruffle, before
+our patches). Renderers offered: webgl, canvas, auto (our build has no wgpu-webgl; a stored wgpu-webgl falls back to
+webgl).
 
 **Memory guard** (`GameViewMemoryGuard`): the view samples its PSS every 3 s, warns once at 85% of the limit, and closes
 back to headless at the first sample over it or when the renderer dies; if its main thread cannot close within 8 s,
 the process tells the engine and ends itself. The HUD (fps, main-thread load, memory) is an optional overlay and the
 report (*Report*, shareable) is the spike's.
 
-**Ruffle** 0.7.1 (npm `@ruffle-rs/ruffle`, MIT OR Apache-2.0, licenses shipped) is pinned and checksummed in
-`ruffle-build.sha256`, downloaded by `fetch-ruffle.sh` (build-droid.sh and CI run it) into
-`Skua.App.Droid/GameView/web/ruffle-0.7.1/`, which is not in git. The build fails with a message if it is missing.
+**Ruffle** is our own build of upstream Ruffle v0.7.1 (MIT OR Apache-2.0, licenses shipped) plus a small patch
+series written for this app (`ruffle-patches/`, applied in order with `git apply`; nothing taken from other forks):
+
+| Patch | What |
+|---|---|
+| 0001 | `ExternalInterface.call` goes to the page's `ruffleExternalInterfaceCall(name, args)` instead of `new Function` (no `'unsafe-eval'` needed; without a dispatcher every call fails) |
+| 0002 | `lowPowerFramePacing` (timer sleep between distant frames, input wakes) and `backgroundExecutionMode: "throttled"` (1 tick/s from a main-thread timer while hidden); nothing is rendered, and the canvas is not measured, in background tick mode |
+| 0003 | AVM2 `JSON.stringify`: whole numbers without `.0`; an Event's own accessors (`target`, `currentTarget`, `type`, ...) left out |
+| 0004 | `setFrameRate(fps)` / `frameRate` on the player API, also when the `frameRate` option forces the rate |
+
+Only the WebAssembly "extensions" module is built (Android WebView supports all of it; upstream also ships a fallback
+for old browsers), with the webgl and canvas renderers (no wgpu/WebGPU: the measured worst renderer, now not offered),
+so the wasm is 9.2 MB instead of 14.3 MB.
+
+`build-ruffle.sh` builds it: clones Ruffle at the pinned commit (blobless, without the test SWFs), applies the patches,
+`cargo build --profile web-wasm-extensions --no-default-features --features canvas,webgl,console_error_panic_hook,lzma`
+for wasm32 with Ruffle's own flags, then Ruffle's npm build of `ruffle-core` (wasm-bindgen, wasm-opt) and
+`ruffle-selfhosted` (webpack) with a fixed version seal, and copies `ruffle.js`, the core chunk, the wasm and the
+licenses to `Skua.App.Droid/GameView/web/ruffle-0.7.1-vs/` (not in git). It pins everything that decides the bytes:
+the Ruffle commit, rustc 1.97.0 (installed with rustup if the default differs), wasm-bindgen-cli 0.2.127 (Ruffle's
+Cargo.lock), binaryen version_129 (release tarball SHA-256), the npm packages (`npm ci` on Ruffle's lock file), no build
+date, and `--remap-path-prefix` for absolute paths, so the output is checked against `ruffle-build.sha256`. It needs
+git, curl, rustup, Node.js >= 22.18 and about 2.5 GB in its work directory (`RUFFLE_WORK`, default
+`~/.cache/vibeskua-ruffle`, kept for incremental rebuilds; delete it to free the space); a first build takes about 5
+minutes on 4 cores, a rebuild after a patch change about 2.
+
+`fetch-ruffle.sh` (build-droid.sh and CI run it) does nothing when the pinned files are present and match; otherwise it
+downloads `RUFFLE_ARTIFACT_URL` (a .tar.gz of the build folder, e.g. from a CI job) if set, or runs `build-ruffle.sh`,
+and verifies every file against the pins either way. CI caches the built folder by the hash of the pins, the patches
+and the build script. The APK build fails with a message if the folder is missing.
+
+To change a patch: in the Ruffle checkout `$RUFFLE_WORK/ruffle`, `git reset --hard 89a7049` and
+`git am <repo>/Skua.App.Droid/ruffle-patches/*.patch`, make and commit (or `--amend`/`rebase`) the change, delete the
+old patch files and regenerate them with
+`git format-patch --zero-commit --no-signature --no-numbered -o <repo>/Skua.App.Droid/ruffle-patches 89a7049`, then run `build-ruffle.sh --update-pins` and commit the patches together with the new
+`ruffle-build.sha256`. Upgrading Ruffle: change the tag and commit in `build-ruffle.sh` (and the wasm-bindgen version
+to the one in its Cargo.lock), rebase the patches, `--update-pins`.
 
 ## Fast Travel, Loader and Grabber (Settings > Tools)
 

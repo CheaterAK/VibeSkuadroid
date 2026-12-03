@@ -21,7 +21,7 @@ if [ -n "${DROID_KEYSTORE:-}" ]; then
 fi
 OUT="${1:-}"
 
-# The game view's Ruffle web build (pinned and checksummed; not in git).
+# The game view's Ruffle web build: our own (build-ruffle.sh + ruffle-patches), pinned and checksummed; not in git.
 ./fetch-ruffle.sh
 dotnet test Skua.App.Droid.Tests -c Release
 # The APKs are always built from a clean Android head: incremental Android builds can reuse generated Java

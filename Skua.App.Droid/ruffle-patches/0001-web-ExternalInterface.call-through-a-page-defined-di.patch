@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VibeSkua <vibeskua@invalid>
+Date: Wed, 2 Dec 2026 22:26:39 +0000
+Subject: [PATCH] web: ExternalInterface.call through a page-defined dispatcher
+ instead of new Function
+
+---
+ web/packages/core/src/ruffle-imports.ts | 21 ++++++++++++++-------
+ 1 file changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/web/packages/core/src/ruffle-imports.ts b/web/packages/core/src/ruffle-imports.ts
+index 6e6b274..a326afb 100644
+--- a/web/packages/core/src/ruffle-imports.ts
++++ b/web/packages/core/src/ruffle-imports.ts
+@@ -30,15 +30,22 @@ export function copyToAudioBufferInterleaved(
+ /**
+  * Performs the ActionScript `ExternalInterface.call(name, ...values)`
+  *
++ * Patched: instead of evaluating `name` as JavaScript (`new Function`, which needs the page to
++ * allow `'unsafe-eval'`), the call goes to a dispatcher the page defines as the global function
++ * `ruffleExternalInterfaceCall(name, args)`, which decides what `name` may reach. Without a
++ * dispatcher every call fails (ActionScript gets `undefined`), as when the expression throws.
++ *
+  * @internal
+  */
+ // eslint-disable-next-line @typescript-eslint/no-explicit-any
+ export function callExternalInterface(name: string, args: any[]): any {
+-    // [NA] Yes, this is indirect eval. Yes, this is a Bad Thing when it comes to security.
+-    // In fact, yes this is vulnerable to an XSS attack!
+-    // But plot twist: Flash allowed for this and many games *rely on it*. :(
+-    // Flash content can do `call("eval", "....")` regardless, this doesn't enable anything that wasn't already permitted.
+-    // It just goes against what the documentation says, and *looks* really suspicious.
+-    // Content can only run this if the website has enabled `allowScriptAccess`, so it has to be enabled by the website too.
+-    return new Function(`return (${name})(...arguments);`)(...args);
++    const dispatcher = (
++        globalThis as unknown as {
++            ruffleExternalInterfaceCall?: (name: string, args: unknown[]) => unknown;
++        }
++    ).ruffleExternalInterfaceCall;
++    if (typeof dispatcher !== "function") {
++        throw new Error("ExternalInterface.call: no dispatcher");
++    }
++    return dispatcher(name, args);
+ }

@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VibeSkua <vibeskua@invalid>
+Date: Wed, 2 Dec 2026 22:26:53 +0000
+Subject: [PATCH] avm2: JSON.stringify writes whole numbers without .0 and
+ leaves out Event accessors
+
+---
+ core/src/avm2/globals/json.rs | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/core/src/avm2/globals/json.rs b/core/src/avm2/globals/json.rs
+index 43e1962..2d1288f 100644
+--- a/core/src/avm2/globals/json.rs
++++ b/core/src/avm2/globals/json.rs
+@@ -16,6 +16,24 @@ use serde_json::{Map as JsonObject, Value as JsonValue};
+ use std::borrow::Cow;
+ use std::ops::Deref;
+ 
++/// The native accessors of `flash.events.Event`.
++fn is_event_accessor(name: &str) -> bool {
++    matches!(
++        name,
++        "bubbles" | "cancelable" | "currentTarget" | "eventPhase" | "target" | "type"
++    )
++}
++
++/// A whole number is written as one (`5`, not `5.0`), as Flash Player and JavaScript do.
++fn number_to_json(n: f64) -> JsonValue {
++    const MAX_EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
++    if n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_EXACT {
++        JsonValue::from(n as i64)
++    } else {
++        JsonValue::from(n)
++    }
++}
++
+ fn deserialize_json_inner<'gc>(
+     activation: &mut Activation<'_, 'gc>,
+     json: JsonValue,
+@@ -181,7 +199,15 @@ impl<'gc> AvmSerializer<'gc> {
+                 }
+             }
+         } else {
++            // An Event's own native accessors are left out: `target` and `currentTarget` are the
++            // dispatcher (a SmartFox client, a loader, ...), and serializing them walks its whole
++            // object graph on every call (or fails as cyclic). Subclass properties (an SFSEvent's
++            // `params`) are kept.
++            let is_event = obj.as_event_object().is_some();
+             for (name, val) in obj.public_vtable_properties(activation)? {
++                if is_event && is_event_accessor(&name.to_utf8_lossy()) {
++                    continue;
++                }
+                 let mapped = self.map_value(activation, || name, val)?;
+                 if !skip_value(mapped) {
+                     js_obj.insert(
+@@ -237,7 +263,7 @@ impl<'gc> AvmSerializer<'gc> {
+             Value::Null => JsonValue::Null,
+             Value::Undefined => JsonValue::Null,
+             Value::Integer(i) => JsonValue::from(i),
+-            Value::Number(n) => JsonValue::from(n),
++            Value::Number(n) => number_to_json(n),
+             Value::Bool(b) => JsonValue::from(b),
+             Value::String(s) => JsonValue::from(s.to_utf8_lossy().deref()),
+             Value::Object(obj) => {

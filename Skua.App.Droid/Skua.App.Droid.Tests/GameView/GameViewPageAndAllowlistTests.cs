@@ -239,7 +239,10 @@ public class GameViewCspAndServiceWorkerTests
         Assert.Equal("'none'", d["object-src"]);
         Assert.Equal("'none'", d["base-uri"]);
         Assert.Equal("'none'", d["form-action"]);
-        Assert.Equal("'self' 'unsafe-eval' 'wasm-unsafe-eval'", d["script-src"]);
+        // No 'unsafe-eval': our Ruffle build's ExternalInterface goes through the page's dispatcher, not new Function.
+        Assert.Equal("'self' 'wasm-unsafe-eval'", d["script-src"]);
+        Assert.DoesNotContain("'unsafe-eval'", RequestPolicy.ContentSecurityPolicy);
+        Assert.DoesNotContain("'unsafe-inline'", d["script-src"]);
         // Nothing broader than the page's own origin and local data anywhere.
         foreach (string value in d.Values)
         {
@@ -351,6 +354,34 @@ public class GameViewPageTests
         Assert.True(shim.GetProperty("bridgeConstructorIsPatched").GetBoolean());
         Assert.False(shim.GetProperty("constructorWritable").GetBoolean());
         Assert.True(shim.GetProperty("rtcRemoved").GetBoolean());
+    }
+
+    [Fact]
+    public void ExternalInterfaceCallsReachOnlyThePagesHandlersThroughAFixedDispatcher()
+    {
+        JsonElement ext = Run("login-and-poll").GetProperty("external");
+        // Browser functions, expressions and prototype names are refused (the SWF gets undefined); the handlers work.
+        Assert.Equal(["eval", "alert", "pre-load", "window.open", "constructor", "__proto__", "toString", "Function"],
+            ext.GetProperty("refused").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.False(ext.GetProperty("replaceable").GetBoolean());
+        Assert.True(ext.GetProperty("debugReached").GetBoolean());
+    }
+
+    [Fact]
+    public void ThePageRunsNoAnimationFrameLoopOfItsOwnAndConfiguresTheLowPowerRuffle()
+    {
+        string dir = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(dir, "Skua.App.Droid", "Skua.App.Droid.csproj")))
+            dir = Path.GetDirectoryName(dir) ?? throw new InvalidOperationException("Skua.App.Droid.csproj not found.");
+        string js = File.ReadAllText(Path.Combine(dir, "Skua.App.Droid", "GameView", "web", "gameview.js"));
+        // Only the wrapper that times Ruffle's own requests calls the real requestAnimationFrame.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(js, @"realRequestAnimationFrame\.call\("));
+        Assert.DoesNotMatch(@"(?<![.\w])requestAnimationFrame\(", js);
+        Assert.Contains("backgroundExecutionMode: \"throttled\"", js);
+        Assert.Contains("lowPowerFramePacing: true", js);
+        // Nothing in the page evaluates code (the CSP would refuse it anyway).
+        Assert.DoesNotMatch(@"new Function\s*\(", js);
+        Assert.DoesNotMatch(@"\beval\s*\(", js);
     }
 
     [Fact]

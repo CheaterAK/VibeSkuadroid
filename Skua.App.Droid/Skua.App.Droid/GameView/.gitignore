@@ -1,2 +1,4 @@
-# Downloaded by ../../fetch-ruffle.sh (pinned and checksummed in ../../ruffle-build.sha256)
+# Built by ../../build-ruffle.sh (via ../../fetch-ruffle.sh; pinned and checksummed in ../../ruffle-build.sha256)
+web/ruffle-0.7.1-vs/
+# The upstream prebuilt this replaced (old checkouts)
 web/ruffle-0.7.1/

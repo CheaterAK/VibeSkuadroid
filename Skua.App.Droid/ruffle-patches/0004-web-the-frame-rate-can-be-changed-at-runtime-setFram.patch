@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VibeSkua <vibeskua@invalid>
+Date: Wed, 2 Dec 2026 22:26:54 +0000
+Subject: [PATCH] web: the frame rate can be changed at runtime (setFrameRate),
+ also when forced by the frameRate option
+
+---
+ web/packages/core/src/internal/player/impl_v1.ts |  8 ++++++++
+ web/packages/core/src/internal/player/inner.tsx  |  8 ++++++++
+ web/packages/core/src/public/player/v1.ts        | 13 +++++++++++++
+ web/src/lib.rs                                   | 16 ++++++++++++++++
+ 4 files changed, 45 insertions(+)
+
+diff --git a/web/packages/core/src/internal/player/impl_v1.ts b/web/packages/core/src/internal/player/impl_v1.ts
+index e31718e..dcc1c6c 100644
+--- a/web/packages/core/src/internal/player/impl_v1.ts
++++ b/web/packages/core/src/internal/player/impl_v1.ts
+@@ -107,4 +107,12 @@ export class PlayerV1Impl implements PlayerV1 {
+     callExternalInterface(name: string, ...args: unknown[]): unknown {
+         return this.#inner.callExternalInterface(name, args);
+     }
++
++    get frameRate(): number | null {
++        return this.#inner.frameRate;
++    }
++
++    setFrameRate(frameRate: number): void {
++        this.#inner.setFrameRate(frameRate);
++    }
+ }
+diff --git a/web/packages/core/src/internal/player/inner.tsx b/web/packages/core/src/internal/player/inner.tsx
+index 9e48443..eb7d7d6 100644
+--- a/web/packages/core/src/internal/player/inner.tsx
++++ b/web/packages/core/src/internal/player/inner.tsx
+@@ -1999,6 +1999,14 @@ export class InnerPlayer {
+         return this.instance?.call_exposed_callback(name, args);
+     }
+ 
++    public get frameRate(): number | null {
++        return this.instance ? this.instance.frame_rate() : null;
++    }
++
++    public setFrameRate(frameRate: number): void {
++        this.instance?.set_frame_rate(frameRate);
++    }
++
+     protected getObjectId(): string | null {
+         return this.element.getAttribute("name");
+     }
+diff --git a/web/packages/core/src/public/player/v1.ts b/web/packages/core/src/public/player/v1.ts
+index 0162a4b..19fefb6 100644
+--- a/web/packages/core/src/public/player/v1.ts
++++ b/web/packages/core/src/public/player/v1.ts
+@@ -189,4 +189,17 @@ export interface PlayerV1 {
+      * @returns Any value returned by the callback.
+      */
+     callExternalInterface(name: string, ...args: unknown[]): unknown;
++
++    /**
++     * The movie's current frame rate (frames per second), or `null` when no movie is loaded.
++     */
++    get frameRate(): number | null;
++
++    /**
++     * Changes the movie's frame rate, also when the `frameRate` option forces it (the movie's own
++     * `stage.frameRate` changes are then ignored). Clamped to 0.01-1000, like `stage.frameRate`.
++     *
++     * @param frameRate The new frame rate in frames per second.
++     */
++    setFrameRate(frameRate: number): void;
+ }
+diff --git a/web/src/lib.rs b/web/src/lib.rs
+index 306176b..746e61d 100644
+--- a/web/src/lib.rs
++++ b/web/src/lib.rs
+@@ -332,6 +332,22 @@ impl RuffleHandle {
+         self.with_core(|core| core.is_playing()).unwrap_or_default()
+     }
+ 
++    /// Sets the movie's frame rate, also when the `frameRate` option forces it (which makes the
++    /// movie's own `stage.frameRate` changes no-ops). Clamped like `stage.frameRate`.
++    pub fn set_frame_rate(&self, frame_rate: f64) {
++        if !frame_rate.is_finite() {
++            return;
++        }
++        let frame_rate = frame_rate.clamp(0.01, 1000.0);
++        let _ = self.with_core_mut(|core| {
++            core.mutate_with_update_context(|context| *context.frame_rate = frame_rate);
++        });
++    }
++
++    pub fn frame_rate(&self) -> f64 {
++        self.with_core(|core| core.frame_rate()).unwrap_or_default()
++    }
++
+     /// Switches to background tick mode, pausing the normal animation loop.
+     /// Use `tick_for_background` to advance the player while the tab is hidden.
+     pub fn enable_background_tick_mode(&self) {

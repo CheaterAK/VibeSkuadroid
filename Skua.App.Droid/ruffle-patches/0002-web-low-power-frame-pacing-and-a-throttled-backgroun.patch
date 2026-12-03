@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VibeSkua <vibeskua@invalid>
+Date: Wed, 2 Dec 2026 22:26:45 +0000
+Subject: [PATCH] web: low power frame pacing, and a throttled background mode
+ that never renders
+
+---
+ web/packages/core/src/internal/builder.ts     |   4 +
+ .../core/src/internal/player/inner.tsx        |  32 +++-
+ .../core/src/public/config/default.ts         |   1 +
+ .../core/src/public/config/load-options.ts    |  18 ++
+ web/src/builder.rs                            |   9 +
+ web/src/lib.rs                                | 166 +++++++++++++++---
+ 6 files changed, 205 insertions(+), 25 deletions(-)
+
+diff --git a/web/packages/core/src/internal/builder.ts b/web/packages/core/src/internal/builder.ts
+index 927f606..9acd492 100644
+--- a/web/packages/core/src/internal/builder.ts
++++ b/web/packages/core/src/internal/builder.ts
+@@ -148,6 +148,10 @@ export function configureBuilder(
+     if (isExplicit(config.deviceFontRenderer)) {
+         builder.setDeviceFontRenderer(config.deviceFontRenderer);
+     }
++
++    if (isExplicit(config.lowPowerFramePacing)) {
++        builder.setLowPowerFramePacing(config.lowPowerFramePacing);
++    }
+ }
+ 
+ /**
+diff --git a/web/packages/core/src/internal/player/inner.tsx b/web/packages/core/src/internal/player/inner.tsx
+index 1fb7b06..9e48443 100644
+--- a/web/packages/core/src/internal/player/inner.tsx
++++ b/web/packages/core/src/internal/player/inner.tsx
+@@ -193,6 +193,9 @@ export class InnerPlayer {
+     // Set when the tab is hidden, cleared when it becomes visible again or the player is destroyed.
+     private backgroundWorker: Worker | null;
+ 
++    // Non-null while ticking in the background (BackgroundExecutionMode.Throttled).
++    private backgroundTimer: ReturnType<typeof setInterval> | null = null;
++
+     metadata: MovieMetadata | null;
+     _readyState: ReadyState;
+ 
+@@ -475,7 +478,12 @@ export class InnerPlayer {
+                 BackgroundExecutionMode.None;
+             if (document.hidden) {
+                 this.lastActivePlayingState = this.instance.is_playing();
+-                if (mode === BackgroundExecutionMode.MainThread) {
++                if (mode === BackgroundExecutionMode.Throttled) {
++                    this.instance.enable_background_tick_mode();
++                    if (this.lastActivePlayingState) {
++                        this.startThrottledBackgroundTick();
++                    }
++                } else if (mode === BackgroundExecutionMode.MainThread) {
+                     this.instance.enable_background_tick_mode();
+                     if (this.lastActivePlayingState) {
+                         this.startBackgroundTick();
+@@ -484,7 +492,10 @@ export class InnerPlayer {
+                     this.instance.pause();
+                 }
+             } else {
+-                if (mode === BackgroundExecutionMode.MainThread) {
++                if (
++                    mode === BackgroundExecutionMode.MainThread ||
++                    mode === BackgroundExecutionMode.Throttled
++                ) {
+                     this.stopBackgroundTick();
+                     this.instance.restart_animation_loop();
+                 }
+@@ -534,12 +545,29 @@ export class InnerPlayer {
+         }
+     }
+ 
++    /**
++     * Starts the throttled background tick (about once per second, no Worker; nothing is
++     * rendered in background tick mode).
++     */
++    private startThrottledBackgroundTick(): void {
++        const timer = setInterval(() => {
++            if (this.backgroundTimer === timer) {
++                this.instance?.tick_for_background(performance.now());
++            }
++        }, 1000);
++        this.backgroundTimer = timer;
++    }
++
+     /**
+      * Stops the background tick loop and releases any held resources.
+      */
+     private stopBackgroundTick(): void {
+         this.backgroundWorker?.terminate();
+         this.backgroundWorker = null;
++        if (this.backgroundTimer !== null) {
++            clearInterval(this.backgroundTimer);
++            this.backgroundTimer = null;
++        }
+     }
+ 
+     /**
+diff --git a/web/packages/core/src/public/config/default.ts b/web/packages/core/src/public/config/default.ts
+index 5b97017..2991e6a 100644
+--- a/web/packages/core/src/public/config/default.ts
++++ b/web/packages/core/src/public/config/default.ts
+@@ -60,4 +60,5 @@ export const DEFAULT_CONFIG: Required<BaseLoadOptions> = {
+     scrollingBehavior: ScrollingBehavior.Smart,
+     deviceFontRenderer: DeviceFontRenderer.Embedded,
+     backgroundExecutionMode: BackgroundExecutionMode.MainThread,
++    lowPowerFramePacing: false,
+ };
+diff --git a/web/packages/core/src/public/config/load-options.ts b/web/packages/core/src/public/config/load-options.ts
+index 617d53c..6a24412 100644
+--- a/web/packages/core/src/public/config/load-options.ts
++++ b/web/packages/core/src/public/config/load-options.ts
+@@ -321,6 +321,14 @@ export enum BackgroundExecutionMode {
+      * keeping audio and game logic alive at the cost of some background CPU usage.
+      */
+     MainThread = "mainThread",
++
++    /**
++     * Ruffle will keep running while the tab is hidden, but only about once per second (frames
++     * that fell due in between run together, up to a few per tick), from a main-thread timer
++     * rather than a Worker, and without rendering anything. Keeps game logic, timers and network
++     * connections alive at a very low cost; meant for content that must stay connected.
++     */
++    Throttled = "throttled",
+ }
+ 
+ /**
+@@ -812,6 +820,16 @@ export interface BaseLoadOptions {
+      * @default BackgroundExecutionMode.MainThread
+      */
+     backgroundExecutionMode?: BackgroundExecutionMode;
++
++    /**
++     * Sleep between frames: when the next frame (or ActionScript timer) is due more than a couple
++     * of display refreshes away, wait on a timer instead of ticking on every animation frame.
++     * Input wakes the player at once. Saves most of the per-refresh work for content running at a
++     * low frame rate (for example with a low `frameRate`).
++     *
++     * @default false
++     */
++    lowPowerFramePacing?: boolean;
+ }
+ 
+ /**
+diff --git a/web/src/builder.rs b/web/src/builder.rs
+index b1f2dc5..5ab5d1e 100644
+--- a/web/src/builder.rs
++++ b/web/src/builder.rs
+@@ -66,6 +66,7 @@ pub struct RuffleInstanceBuilder {
+     pub(crate) url_rewrite_rules: Vec<(RegExp, String)>,
+     pub(crate) scrolling_behavior: ScrollingBehavior,
+     pub(crate) device_font_renderer: DeviceFontRenderer,
++    pub(crate) low_power_frame_pacing: bool,
+ }
+ 
+ impl Default for RuffleInstanceBuilder {
+@@ -106,6 +107,7 @@ impl Default for RuffleInstanceBuilder {
+             url_rewrite_rules: vec![],
+             scrolling_behavior: ScrollingBehavior::Smart,
+             device_font_renderer: DeviceFontRenderer::Embedded,
++            low_power_frame_pacing: false,
+         }
+     }
+ }
+@@ -358,6 +360,13 @@ impl RuffleInstanceBuilder {
+         };
+     }
+ 
++    /// Sleep between frames (a timer instead of one tick per animation frame) when the next frame
++    /// or timer is more than a couple of display frames away. See `RuffleInstance::schedule_next_tick`.
++    #[wasm_bindgen(js_name = "setLowPowerFramePacing")]
++    pub fn set_low_power_frame_pacing(&mut self, value: bool) {
++        self.low_power_frame_pacing = value;
++    }
++
+     // TODO: This should be split into two methods that either load url or load data
+     // Right now, that's done immediately afterwards in TS
+     pub fn build(&self, parent: HtmlElement, js_player: JavascriptPlayer) -> Promise {
+diff --git a/web/src/lib.rs b/web/src/lib.rs
+index 87d6f01..306176b 100644
+--- a/web/src/lib.rs
++++ b/web/src/lib.rs
+@@ -28,7 +28,7 @@ use std::rc::Rc;
+ use std::str::FromStr;
+ use std::sync::Once;
+ use std::sync::{Arc, Mutex};
+-use std::{cell::RefCell, error::Error, num::NonZeroI32};
++use std::{cell::Cell, cell::RefCell, error::Error, num::NonZeroI32};
+ use tracing_subscriber::layer::{Layered, SubscriberExt};
+ use tracing_subscriber::registry::Registry;
+ use tracing_wasm::{WASMLayer, WASMLayerConfigBuilder};
+@@ -64,6 +64,12 @@ thread_local! {
+ 
+ type AnimationHandler = Closure<dyn FnMut(f64)>;
+ 
++/// With low power frame pacing, the loop sleeps on a timer (instead of ticking on every animation
++/// frame) when the next frame or timer is due later than this...
++const PACING_MIN_SLEEP_MS: f64 = 30.0;
++/// ...and wakes this much before it is due, to request the animation frame the tick runs in.
++const PACING_WAKE_EARLY_MS: f64 = 12.0;
++
+ struct JsCallback<E> {
+     target: EventTarget,
+     name: &'static str,
+@@ -126,6 +132,9 @@ struct RuffleInstance {
+     animation_handler: Option<AnimationHandler>, // requestAnimationFrame callback
+     animation_handler_id: Option<NonZeroI32>,    // requestAnimationFrame id
+     background_tick_mode: bool,
++    low_power_frame_pacing: bool,
++    paced_wakeup: Option<Closure<dyn FnMut()>>, // setTimeout callback of the paced loop
++    paced_wakeup_id: Cell<Option<i32>>,          // setTimeout id while the paced loop sleeps
+     mouse_move_callback: Option<JsCallback<PointerEvent>>,
+     mouse_enter_callback: Option<JsCallback<PointerEvent>>,
+     mouse_leave_callback: Option<JsCallback<PointerEvent>>,
+@@ -330,6 +339,7 @@ impl RuffleHandle {
+             if let Some(id) = instance.animation_handler_id.take() {
+                 let _ = instance.window.cancel_animation_frame(id.into());
+             }
++            instance.cancel_paced_wakeup();
+             instance.background_tick_mode = true;
+         });
+     }
+@@ -339,6 +349,10 @@ impl RuffleHandle {
+     pub fn restart_animation_loop(&self) {
+         let _ = self.with_instance_mut(|instance| {
+             instance.background_tick_mode = false;
++            instance.cancel_paced_wakeup();
++            if let Some(id) = instance.animation_handler_id.take() {
++                let _ = instance.window.cancel_animation_frame(id.into());
++            }
+             if let Some(handler) = &instance.animation_handler {
+                 let id = instance
+                     .window
+@@ -553,6 +567,9 @@ impl RuffleHandle {
+             animation_handler: None,
+             animation_handler_id: None,
+             background_tick_mode: false,
++            low_power_frame_pacing: config.low_power_frame_pacing,
++            paced_wakeup: None,
++            paced_wakeup_id: Cell::new(None),
+             mouse_move_callback: None,
+             mouse_enter_callback: None,
+             mouse_leave_callback: None,
+@@ -597,12 +614,23 @@ impl RuffleHandle {
+                 ruffle.tick(timestamp);
+             }));
+ 
++            // The paced loop's timer: request the animation frame the next tick runs in.
++            instance.paced_wakeup = Some(Closure::new(move || {
++                let _ = ruffle.with_instance_mut(|instance| {
++                    instance.paced_wakeup_id.set(None);
++                    if !instance.background_tick_mode && instance.animation_handler_id.is_none() {
++                        instance.request_animation_frame();
++                    }
++                });
++            }));
++
+             // Create mouse move handler.
+             instance.mouse_move_callback = Some(JsCallback::register(
+                 &player.canvas,
+                 "pointermove",
+                 false,
+                 move |js_event: PointerEvent| {
++                    ruffle.wake_paced_loop();
+                     let _ = ruffle.with_instance(move |instance| {
+                         let event = PlayerEvent::MouseMove {
+                             x: js_event.offset_x() * instance.device_pixel_ratio,
+@@ -654,6 +682,7 @@ impl RuffleHandle {
+                 "pointerdown",
+                 false,
+                 move |js_event: PointerEvent| {
++                    ruffle.wake_paced_loop();
+                     let js_player_callback = js_player_callback.clone();
+                     let _ = ruffle.with_instance(move |instance| {
+                         if let Some(target) = js_event.current_target() {
+@@ -694,6 +723,7 @@ impl RuffleHandle {
+                 "pointerup",
+                 false,
+                 move |js_event: PointerEvent| {
++                    ruffle.wake_paced_loop();
+                     let _ = ruffle.with_instance(|instance| {
+                         if let Some(target) = js_event.current_target() {
+                             let _ = target
+@@ -727,6 +757,7 @@ impl RuffleHandle {
+                 "wheel",
+                 false,
+                 move |js_event: WheelEvent| {
++                    ruffle.wake_paced_loop();
+                     let _ = ruffle.with_instance(|instance| {
+                         let delta = match js_event.delta_mode() {
+                             WheelEvent::DOM_DELTA_LINE => {
+@@ -772,6 +803,7 @@ impl RuffleHandle {
+                 move |js_event: KeyboardEvent| {
+                     let _ = ruffle.with_instance(|instance| {
+                         if instance.has_focus {
++                            instance.wake_paced_loop();
+                             let mut paste_event = false;
+                             let _ = instance.with_core_mut(|core| {
+                                 let key = web_input_to_ruffle_key_descriptor(&js_event);
+@@ -841,6 +873,7 @@ impl RuffleHandle {
+                 move |js_event: KeyboardEvent| {
+                     let _ = ruffle.with_instance(|instance| {
+                         if instance.has_focus {
++                            instance.wake_paced_loop();
+                             let _ = instance.with_core_mut(|core| {
+                                 let key = web_input_to_ruffle_key_descriptor(&js_event);
+                                 core.handle_event(PlayerEvent::KeyUp { key });
+@@ -1123,7 +1156,26 @@ impl RuffleHandle {
+         let mut dt = 0.0;
+         let mut new_dimensions = None;
+         let mut gamepad_button_events = Vec::new();
++        let mut background = false;
+         let _ = self.with_instance_mut(|instance| {
++            // The animation frame (if any) has fired.
++            instance.animation_handler_id = None;
++            background = instance.background_tick_mode;
++
++            // Calculate the elapsed time since the last tick.
++            dt = instance
++                .timestamp
++                .map_or(0.0, |prev_timestamp| timestamp - prev_timestamp);
++
++            // Store the timestamp of the last tick.
++            instance.timestamp = Some(timestamp);
++
++            // In the background nothing is drawn: no canvas resize (reading the canvas size forces
++            // a layout) and no gamepad polling.
++            if background {
++                return;
++            }
++
+             // Check for canvas resize.
+             let canvas_width = instance.canvas.client_width();
+             let canvas_height = instance.canvas.client_height();
+@@ -1202,29 +1254,10 @@ impl RuffleHandle {
+                 }
+             }
+ 
+-            // Request next animation frame (skipped in background tick mode).
+-            if !instance.background_tick_mode {
+-                if let Some(handler) = &instance.animation_handler {
+-                    let id = instance
+-                        .window
+-                        .request_animation_frame(handler.as_ref().unchecked_ref())
+-                        .unwrap_or_default();
+-                    instance.animation_handler_id = NonZeroI32::new(id);
+-                } else {
+-                    instance.animation_handler_id = None;
+-                }
+-            }
+-
+-            // Calculate the elapsed time since the last tick.
+-            dt = instance
+-                .timestamp
+-                .map_or(0.0, |prev_timestamp| timestamp - prev_timestamp);
+-
+-            // Store the timestamp of the last tick.
+-            instance.timestamp = Some(timestamp);
+         });
+ 
+         // Tick the Ruffle core.
++        let mut sleep_ms = 0.0;
+         let _ = self.with_core_mut(|core| {
+             for event in gamepad_button_events {
+                 core.handle_event(event);
+@@ -1245,10 +1278,33 @@ impl RuffleHandle {
+ 
+             core.tick(FloatDuration::from_millis(dt));
+ 
+-            // Render if the core signals a new frame, or if we resized.
+-            if core.needs_render() || new_dimensions.is_some() {
++            // Render if the core signals a new frame, or if we resized; never in the background
++            // (nothing is shown). `needs_render` stays set, so the first visible tick draws.
++            if !background && (core.needs_render() || new_dimensions.is_some()) {
+                 core.render();
+             }
++
++            sleep_ms = core.time_til_next_frame().as_secs_f64() * 1000.0;
++        });
++
++        // Schedule the next tick (not in background tick mode: its driver calls us).
++        let _ = self.with_instance_mut(|instance| {
++            if !instance.background_tick_mode {
++                instance.schedule_next_tick(sleep_ms);
++            }
++        });
++    }
++
++    /// Wakes the paced loop early (input arrived while it sleeps), so what the input changed is
++    /// drawn without waiting for the next frame. Silent when the instance is busy or gone.
++    fn wake_paced_loop(self) {
++        let _ = INSTANCES.try_with(|instances| {
++            if let Ok(instances) = instances.try_borrow()
++                && let Some(instance) = instances.get(self)
++                && let Ok(instance) = instance.try_borrow()
++            {
++                instance.wake_paced_loop();
++            }
+         });
+     }
+ 
+@@ -1277,6 +1333,69 @@ impl RuffleHandle {
+ }
+ 
+ impl RuffleInstance {
++    fn request_animation_frame(&mut self) {
++        if let Some(handler) = &self.animation_handler {
++            let id = self
++                .window
++                .request_animation_frame(handler.as_ref().unchecked_ref())
++                .unwrap_or_default();
++            self.animation_handler_id = NonZeroI32::new(id);
++        } else {
++            self.animation_handler_id = None;
++        }
++    }
++
++    /// Requests the next tick: on the next animation frame, or, with low power frame pacing and
++    /// nothing due for a while (`sleep_ms`: the time until the next frame or timer), on the
++    /// animation frame after a timer. At a low frame rate this ticks a few times per frame instead
++    /// of on every display refresh.
++    fn schedule_next_tick(&mut self, sleep_ms: f64) {
++        if self.animation_handler_id.is_some() || self.paced_wakeup_id.get().is_some() {
++            return;
++        }
++        if self.low_power_frame_pacing
++            && sleep_ms.is_finite()
++            && sleep_ms > PACING_MIN_SLEEP_MS
++            && let Some(wakeup) = &self.paced_wakeup
++        {
++            let delay = (sleep_ms - PACING_WAKE_EARLY_MS).min(1000.0) as i32;
++            if let Ok(id) = self
++                .window
++                .set_timeout_with_callback_and_timeout_and_arguments_0(
++                    wakeup.as_ref().unchecked_ref(),
++                    delay,
++                )
++            {
++                self.paced_wakeup_id.set(Some(id));
++                return;
++            }
++        }
++        self.request_animation_frame();
++    }
++
++    /// Ends the paced loop's sleep now (see `RuffleHandle::wake_paced_loop`).
++    fn wake_paced_loop(&self) {
++        if let Some(id) = self.paced_wakeup_id.get()
++            && let Some(wakeup) = &self.paced_wakeup
++        {
++            self.window.clear_timeout_with_handle(id);
++            let id = self
++                .window
++                .set_timeout_with_callback_and_timeout_and_arguments_0(
++                    wakeup.as_ref().unchecked_ref(),
++                    0,
++                )
++                .ok();
++            self.paced_wakeup_id.set(id);
++        }
++    }
++
++    fn cancel_paced_wakeup(&self) {
++        if let Some(id) = self.paced_wakeup_id.take() {
++            self.window.clear_timeout_with_handle(id);
++        }
++    }
++
+     #[expect(dead_code)]
+     fn with_core<F, O>(&self, f: F) -> Result<O, RuffleInstanceError>
+     where
+@@ -1325,6 +1444,7 @@ impl Drop for RuffleInstance {
+                 .cancel_animation_frame(id.into())
+                 .warn_on_error();
+         }
++        self.cancel_paced_wakeup();
+     }
+ }
+ 
